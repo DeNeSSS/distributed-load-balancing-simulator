@@ -17,18 +17,8 @@ defmodule DataGenerator do
     Enum.map(
       1..count,
       fn index ->
-        :rpc.call(Enum.random(nodes), ServerNode, :submit, index)
+        :rpc.call(Enum.random(nodes), ServerNode, :submit, [index])
       end
     )
   end
-
-  # defp request(index) do
-  #   id = :erlang.unique_integer([:positive])
-
-  #   [
-  #     id: id,
-  #     key: "request-#{index}",
-  #     payload: %{sequence: index}
-  #   ]
-  # end
 end

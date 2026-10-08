@@ -3,19 +3,16 @@ defmodule ServerNodeTest do
   doctest ServerNode
 
   test "ping" do
-    assert ServerNode.ping() == :pang
+    assert ServerNode.ping() == :pong
   end
 
   describe "submit/2" do
     test "executes the default task locally" do
-      assert ServerNode.submit(%{value: 42},
-               node: node()
-             ) == {:ok, %{value: 42}}
+      assert ServerNode.submit(%{value: 42}, node: node()) == {:ok, %{value: 42}}
     end
 
     test "accepts a node atom as a direct-target shorthand" do
-      assert ServerNode.submit(:hello, node()) ==
-               {:ok, :hello}
+      assert ServerNode.submit(:hello, node()) == {:ok, :hello}
     end
 
     test "routes the same key deterministically" do

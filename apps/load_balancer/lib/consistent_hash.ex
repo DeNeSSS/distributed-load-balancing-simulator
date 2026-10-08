@@ -7,8 +7,8 @@ defmodule LoadBalancer.ConsistentHash do
   @spec select_node([node()], term()) :: {node(), :no_state}
   def select_node([], _key), do: {node(), :no_state}
 
-  def select_node(nodes, args) do
-    node = Enum.at(nodes, :erlang.phash2(args, length(nodes)))
+  def select_node(nodes, _args) do
+    node = Enum.at(nodes, :erlang.phash2(make_ref(), length(nodes)))
     {node, :no_state}
   end
 

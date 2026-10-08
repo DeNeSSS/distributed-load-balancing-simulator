@@ -122,6 +122,18 @@ terminál külön füleiben, a load balancert és a data generatort külön
 terminálablakban indítja, majd a központi node összekapcsolódik az összes
 workerrel.
 
+A szerepkörök külön is indíthatók:
+
+```sh
+./scripts/server_node_start.sh worker1 no_load_balance
+./scripts/load_balancer_start.sh load_balancer round_robin
+./scripts/data_generator_start.sh data_generator
+```
+
+A worker és a load balancer a `server_node` applicationt indítja, a data
+generator pedig csak a `data_generator` applicationt. Az umbrella többi
+applicationje nem indul el automatikusan.
+
 A `data_generator` app `DataGenerator.generate/1` függvénye kéréseket állít
 elő. Minden kérés tartalmaz egy pozitív azonosítót, routing kulcsot és payloadot:
 

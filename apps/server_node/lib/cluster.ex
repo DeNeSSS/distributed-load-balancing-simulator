@@ -6,8 +6,7 @@ defmodule ServerNode.Cluster do
   @doc "Starts the cluster connection manager."
   @spec start_link() :: :ignore | {:error, any()} | {:ok, pid()}
   @spec start_link(keyword()) :: GenServer.on_start()
-  def start_link(options \\ []), do:
-    GenServer.start_link(__MODULE__, options, name: __MODULE__)
+  def start_link(options \\ []), do: GenServer.start_link(__MODULE__, options, name: __MODULE__)
 
   @doc "Connects to a peer and returns whether the connection succeeded."
   @spec connect(node()) :: {:ok, term()} | {:error, term()}
@@ -16,8 +15,7 @@ defmodule ServerNode.Cluster do
 
   @doc "Accept connection"
   @spec accept_connection(node()) :: :ok
-  def accept_connection(peer), do:
-    GenServer.call(__MODULE__, {:accept_connection, peer})
+  def accept_connection(peer), do: GenServer.call(__MODULE__, {:accept_connection, peer})
 
   @doc "Returns connected peer nodes, excluding the local node."
   @spec peers() :: [node()]
@@ -39,29 +37,24 @@ defmodule ServerNode.Cluster do
 
   @impl true
   def handle_call({:connect, peer}, _from, state) do
-    res =
-      :rpc.call(
-        peer,
-        ServerNode.Cluster,
-        :accept_connection,
-        [node()]
-      )
+    case Node.connect(peer) do
+      true ->
+        case :rpc.call(peer, ServerNode.Cluster, :accept_connection, [node()]) do
+          :ok ->
+            {:reply, {:ok, "Connected to #{peer}"}, MapSet.put(state, peer)}
 
-    IO.puts(res)
+          {:badrpc, reason} ->
+            {:reply, {:error, {:remote_call_failed, reason}}, state}
 
-    if res != :ok do
-      {:reply, {:ok, "ServerNode not running on #{peer}"}, state}
-    else
-      case Node.connect(peer) do
-        true ->
-          {:reply, {:ok, "Connected to #{peer}"}, MapSet.put(state, peer)}
+          response ->
+            {:reply, {:error, {:unexpected_response, response}}, state}
+        end
 
-        false ->
-          {:reply, {:ok, false}, state}
+      false ->
+        {:reply, {:ok, false}, state}
 
-        :ignored ->
-          {:reply, {:error, :distribution_not_started}, state}
-      end
+      :ignored ->
+        {:reply, {:error, :distribution_not_started}, state}
     end
   end
 
