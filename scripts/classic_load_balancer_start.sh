@@ -3,14 +3,13 @@
 set -euo pipefail
 
 if [[ $# -lt 1 || $# -gt 3 ]]; then
-    printf 'Usage: %s WORKER_COUNT [LOAD_BALANCER] [REQUEST_COUNT]\n' "$(basename "$0")" >&2
-    printf 'Example: %s 3 round_robin 20\n' "$(basename "$0")" >&2
+    printf 'Usage: %s WORKER_COUNT [LOAD_BALANCER]\n' "$(basename "$0")" >&2
+    printf 'Example: %s 3 round_robin\n' "$(basename "$0")" >&2
     exit 64
 fi
 
 worker_count="$1"
 load_balancer="${2:-consistent_hash}"
-request_count="${3:-20}"
 cookie="${DISTLB_COOKIE:-distlb}"
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 project_root="$(cd -- "$script_dir/.." && pwd)"
@@ -19,11 +18,6 @@ worker_nodes=()
 
 if ! [[ "$worker_count" =~ ^[1-9][0-9]*$ ]]; then
     printf 'WORKER_COUNT must be a positive integer\n' >&2
-    exit 64
-fi
-
-if ! [[ "$request_count" =~ ^[0-9]+$ ]]; then
-    printf 'REQUEST_COUNT must be a non-negative integer\n' >&2
     exit 64
 fi
 
@@ -73,8 +67,6 @@ gnome-terminal --window -- bash -lc \
     _ "$project_root" "$cookie" "$script_dir" "$load_balancer" "$connect_expression" "Load Balancer"
 
 # 3. DATA GENERATOR KÜLÖN ABLAKBAN, NÉVVEL ELÁTVA
-data_expression="Process.sleep(3000); DataGenerator.generate_traffic([:\"load_balancer@${host_name}\"], ${request_count}) |> IO.inspect(label: \"generated requests\")"
-
 gnome-terminal --window -- bash -lc \
-    'echo -ne "\033]0;${5}\007"; cd "$1" && env DISTLB_COOKIE="$2" "$3/data_generator_start.sh" data_generator "$4" || { echo -e "\n[Hiba] A futtatás leállt!"; exec bash; }' \
-    _ "$project_root" "$cookie" "$script_dir" "$data_expression" "Data Generator"
+    'echo -ne "\033]0;${5}\007"; cd "$1" && env DISTLB_COOKIE="$2" "$3/data_generator_start.sh" data_generator || { echo -e "\n[Hiba] A futtatás leállt!"; exec bash; }' \
+    _ "$project_root" "$cookie" "$script_dir" "Data Generator"

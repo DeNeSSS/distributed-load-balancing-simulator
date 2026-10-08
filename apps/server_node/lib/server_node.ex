@@ -1,30 +1,40 @@
 defmodule ServerNode do
-@moduledoc """
-  The public api of the ServerNode app
-"""
-  alias ServerNode.{Cluster}
+  @moduledoc """
+  The public API of the ServerNode application.
+  """
+
+  alias ServerNode.Cluster
 
   @type task :: module()
-  @type options :: [
-          task: task(),
-          load_balancer: module(),
-          lb_state: map()
-        ]
+  @type start_options :: keyword()
+  @type options :: keyword()
+  @type load_balancer_state :: map()
+  @type submit_options :: %{
+          optional(:task) => task(),
+          optional(:from) => pid(),
+          optional(:node) => node(),
+          optional(:key) => term()
+        }
 
   @doc """
-  Starts a server node process.
+  Starts a server node process linked to the current process.
 
   The `:task` option selects the default task module and `:load_balancer`
   selects the routing strategy. Both default to the built-in implementations.
   """
-  @spec start_link() :: :ignore | {:error, any()} | {:ok, pid()}
-  @spec start_link(options()) :: GenServer.on_start()
+  @spec start_link(options) :: result
+        when options: start_options(),
+             result: GenServer.on_start()
   def start_link(options \\ []) do
-    GenServer.start_link(ServerNode.GenServer, options, name: ServerNode)
+    GenServer.start_link(ServerNode.GenServer, options, name: __MODULE__)
   end
 
-  @doc false
-  @spec child_spec(options()) :: Supervisor.child_spec()
+  @doc """
+  Returns a specification to start this module under a supervisor.
+  """
+  @spec child_spec(options) :: result
+        when options: start_options(),
+             result: Supervisor.child_spec()
   def child_spec(options) do
     %{
       id: __MODULE__,
@@ -41,44 +51,104 @@ defmodule ServerNode do
   The peer must be addressable by the Erlang distribution system, for example
   as `:worker@host`. The operation is idempotent for already connected nodes.
   """
-  @spec connect(node()) :: {:ok, boolean()} | {:error, term()}
-  def connect(peer) when is_atom(peer), do: Cluster.connect(peer)
+  @spec connect(peer) :: result
+        when peer: node(),
+             result: {:ok, String.t() | boolean()} | {:error, term()}
+  def connect(peer) when is_atom(peer) do
+    Cluster.connect(peer)
+  end
 
   @doc """
   Returns the currently connected peer nodes.
   """
-  @spec peers() :: [node()]
-  def peers, do: Cluster.peers()
+  @spec peers() :: result
+        when result: [node()]
+  def peers do
+    Cluster.peers()
+  end
 
   @doc """
   Executes a task locally or forwards it to a selected peer.
 
-  The task module must implement `ServerNode.Task`. Pass `key: value` to make
-  routing stable for the same key, or `node: node()` to target a peer directly.
+  The task module must implement `ServerNode.Task`. Pass `key: value` in options
+  to make routing stable for the same key, or `node: node()` to target a peer directly.
   """
-  @spec submit(term(), options() | node()) :: {:ok, term()} | {:error, term()}
-  def submit(payload, options \\ [])
-  def submit(payload, target) when is_atom(target), do: submit(payload, node: target)
+  @spec submit(payload, options) :: result
+        when payload: term(),
+             options: submit_options() | node(),
+             result: :ok
+  def submit(payload, options \\ %{})
 
-  def submit(payload, options) when is_list(options) do
-    if Keyword.keyword?(options) do
-      GenServer.call(ServerNode, {:submit, payload, options})
-    else
-      {:error, {:invalid_options, options}}
-    end
+  def submit(payload, target_node) when is_atom(target_node) do
+    submit(payload, %{node: target_node, from: self()})
   end
-  def submit(_payload, options), do: {:error, {:invalid_options, options}}
+
+  def submit(payload, %{from: from} = options) when is_map(options) do
+    GenServer.cast(__MODULE__, {:submit, payload, from, options})
+  end
+
+  def submit(payload, options) when is_map(options) do
+    GenServer.cast(__MODULE__, {:submit, payload, self(), options})
+  end
 
   @doc """
-  Returns the legacy health-check value.
+  Submits a task directly to a remote server node.
   """
-  def ping do
-    :pong
+  @spec remote_submit(payload, target_node, options) :: result
+        when payload: term(),
+             target_node: node(),
+             options: submit_options(),
+             result: :ok
+  def remote_submit(payload, target_node, options \\ %{})
+      when is_atom(target_node) and is_map(options) do
+    from = Map.get(options, :from, self())
+    GenServer.cast({__MODULE__, target_node}, {:submit, payload, from, options})
   end
 
-  def get_load_balancer, do: GenServer.call(ServerNode, :get_load_balancer)
-  def set_load_balancer(_loadBalancer), do: :not_implemented
+  @doc """
+  Returns the health-check value (`:pong`) if healthy else returns (`:pong`).
+  """
+  @spec ping() :: result
+        when result: :pong
+  def ping do
+    try do
+      GenServer.call(__MODULE__, :ping, 500)
+    catch
+      :exit, _reason -> :pong
+    end
+  end
 
-  def get_task, do: :not_implemented
-  def set_task(_task), do: :not_implemented
+  @doc """
+  Returns the currently configured load balancer module.
+  """
+  @spec get_load_balancer() :: result
+        when result: String.t()
+  def get_load_balancer do
+    GenServer.call(__MODULE__, :get_load_balancer)
+  end
+
+  @doc """
+  Updates the active load balancer module (currently not implemented).
+  """
+  @spec set_load_balancer(load_balancer, load_balancer_state) :: result
+        when load_balancer: module(),
+             load_balancer_state: load_balancer_state(),
+             result: {:ok} | {:error, reason :: term()}
+  def set_load_balancer(load_balancer, load_balancer_state),
+    do: GenServer.call(__MODULE__, {:set_load_balancer, load_balancer, load_balancer_state})
+
+  @doc """
+  Returns the currently configured default task module (currently not implemented).
+  """
+  @spec get_task() :: result
+        when result: String.t()
+  def get_task, do: GenServer.call(__MODULE__, :get_task)
+
+  @doc """
+  Updates the default task module (currently not implemented).
+  """
+  @spec set_task(task) :: result
+        when task: task(),
+             result: :not_implemented
+  def set_task(task), do: GenServer.call(__MODULE__, {:set_task, task})
 end

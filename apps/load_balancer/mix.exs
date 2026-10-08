@@ -18,4 +18,11 @@ defmodule LoadBalancer.MixProject do
   def application do
     [extra_applications: [:logger]]
   end
+
+  def deps do
+    [
+      {:exsync, "~> 0.4", only: :dev},
+      {:ex_doc, "~> 0.34", only: :dev, runtime: false}
+    ]
+  end
 end

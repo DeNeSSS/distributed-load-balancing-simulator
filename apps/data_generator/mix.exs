@@ -21,4 +21,11 @@ defmodule DataGenerator.MixProject do
       mod: {DataGenerator.Application, []}
     ]
   end
+
+  def deps do
+    [
+      {:exsync, "~> 0.4", only: :dev},
+      {:ex_doc, "~> 0.34", only: :dev, runtime: false}
+    ]
+  end
 end

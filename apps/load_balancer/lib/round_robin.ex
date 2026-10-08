@@ -4,6 +4,7 @@ defmodule LoadBalancer.RoundRobin do
   @behaviour LoadBalancer
 
   def select_node([], _state), do: node()
+
   def select_node(nodes, state) do
     index = Map.get(state, :index, 0)
     node = Enum.at(nodes, rem(index, length(nodes)))

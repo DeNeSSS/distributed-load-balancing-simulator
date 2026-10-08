@@ -1,45 +1,93 @@
 defmodule ServerNode.Cluster do
-  @moduledoc "Maintains BEAM distribution connections to peer nodes."
+  @moduledoc """
+  Maintains BEAM distribution connections to peer nodes.
+  """
 
   use GenServer
 
-  @doc "Starts the cluster connection manager."
-  @spec start_link() :: :ignore | {:error, any()} | {:ok, pid()}
-  @spec start_link(keyword()) :: GenServer.on_start()
-  def start_link(options \\ []), do: GenServer.start_link(__MODULE__, options, name: __MODULE__)
+  @type state :: MapSet.t(node())
 
-  @doc "Connects to a peer and returns whether the connection succeeded."
-  @spec connect(node()) :: {:ok, term()} | {:error, term()}
-  def connect(peer),
-    do: GenServer.call(__MODULE__, {:connect, peer})
+  ### -------------------------------------------
+  ### Public API
+  ### -------------------------------------------
 
-  @doc "Accept connection"
-  @spec accept_connection(node()) :: :ok
-  def accept_connection(peer), do: GenServer.call(__MODULE__, {:accept_connection, peer})
+  @doc """
+  Starts the cluster connection manager linked to the current process.
+  """
+  @spec start_link(options) :: result
+        when options: keyword(),
+             result: GenServer.on_start()
+  def start_link(options \\ []) do
+    GenServer.start_link(__MODULE__, options, name: __MODULE__)
+  end
 
-  @doc "Returns connected peer nodes, excluding the local node."
-  @spec peers() :: [node()]
-  def peers,
-    do: GenServer.call(__MODULE__, :peers)
+  @doc """
+  Connects to a peer node and registers the connection bidirectionally.
+  """
+  @spec connect(peer) :: result
+        when peer: node(),
+             result: {:ok, String.t() | boolean()} | {:error, term()}
+  def connect(peer) when is_atom(peer) do
+    GenServer.call(__MODULE__, {:connect, peer})
+  end
 
+  @doc """
+  Accepts an incoming peer connection and stores the peer in the cluster state.
+  """
+  @spec accept_connection(peer) :: result
+        when peer: node(),
+             result: :ok
+  def accept_connection(peer) when is_atom(peer) do
+    GenServer.call(__MODULE__, {:accept_connection, peer})
+  end
+
+  @doc """
+  Returns the list of currently connected peer nodes, excluding the local node.
+  """
+  @spec peers() :: result
+        when result: [node()]
+  def peers do
+    GenServer.call(__MODULE__, :peers)
+  end
+
+  ### -------------------------------------------
+  ### GenServer callbacks
+  ### -------------------------------------------
+
+  @doc """
+  Initializes the cluster state and attempts to connect to any initial peers provided in `options`.
+  """
   @impl true
+  @spec init(options) :: result
+        when options: keyword(),
+             result: {:ok, state()}
   def init(options) do
-    peers = Keyword.get(options, :peers, [])
+    initial_peers = Keyword.get(options, :peers, [])
 
     connected =
-      Enum.filter(
-        peers,
-        &(Node.connect(&1) == true)
-      )
+      Enum.filter(initial_peers, fn peer ->
+        Node.connect(peer) == true
+      end)
 
     {:ok, MapSet.new(connected)}
   end
 
+  @doc """
+  Handles synchronous calls for connecting to peers, accepting connections, and listing active peers.
+  """
   @impl true
+  @spec handle_call(request, from, current_state) :: result
+        when request: {:connect, node()} | {:accept_connection, node()} | :peers,
+             from: GenServer.from(),
+             current_state: state(),
+             result:
+               {:reply, {:ok, String.t() | boolean()} | {:error, term()}, state()}
+               | {:reply, :ok, state()}
+               | {:reply, [node()], state()}
   def handle_call({:connect, peer}, _from, state) do
     case Node.connect(peer) do
       true ->
-        case :rpc.call(peer, ServerNode.Cluster, :accept_connection, [node()]) do
+        case :rpc.call(peer, __MODULE__, :accept_connection, [node()]) do
           :ok ->
             {:reply, {:ok, "Connected to #{peer}"}, MapSet.put(state, peer)}
 
@@ -58,24 +106,19 @@ defmodule ServerNode.Cluster do
     end
   end
 
-  def handle_call(
-        {:accept_connection, peer},
-        _from,
-        state
-      ) do
+  def handle_call({:accept_connection, peer}, _from, state) do
     IO.puts(:ok_conn)
     {:reply, :ok, MapSet.put(state, peer)}
   end
 
   def handle_call(:peers, _from, state) do
-    connected =
-      Enum.filter(
-        MapSet.to_list(state),
-        &(&1 in Node.list())
-      )
+    active_nodes = Node.list()
 
-    connected_set = MapSet.new(connected)
+    connected_list =
+      state
+      |> MapSet.to_list()
+      |> Enum.filter(&(&1 in active_nodes))
 
-    {:reply, connected, connected_set}
+    {:reply, connected_list, MapSet.new(connected_list)}
   end
 end

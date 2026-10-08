@@ -7,12 +7,10 @@ defmodule DataGenerator do
           required(:payload) => map()
         }
 
-
-
-
   @doc "Generates `count` request payloads with unique positive identifiers."
   @spec generate_traffic(list(node()), non_neg_integer()) :: [request()]
   def generate_traffic(_nodes, 0), do: []
+
   def generate_traffic(nodes, count) when is_integer(count) and count >= 0 do
     Enum.map(
       1..count,
