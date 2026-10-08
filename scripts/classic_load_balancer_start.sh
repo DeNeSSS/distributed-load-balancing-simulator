@@ -59,14 +59,17 @@ gnome-terminal "${worker_args[@]}" 2>/dev/null
 # Várjuk meg amíg a workerek elindulnak
 sleep "${DISTLB_STARTUP_DELAY:-2}"
 
-# 2. LOAD BALANCER KÜLÖN ABLAKBAN, NÉVVEL ELÁTVA
-connect_expression="Enum.each([$(printf ':"%s",' "${worker_nodes[@]}" | sed 's/,$//')], &ServerNode.connect/1)"
+# 2. LOAD BALANCER KÜLÖN ABLAKBAN, NÉVVEL ELLÁTVA
+connect_expression="ServerNode.set_to_loadbalancer_mode(:classic); Enum.each([$(printf ':"%s",' "${worker_nodes[@]}" | sed 's/,$//')], &ServerNode.connect/1)"
 
 gnome-terminal --window -- bash -lc \
-    'echo -ne "\033]0;${6}\007"; cd "$1" && env DISTLB_COOKIE="$2" "$3/load_balancer_start.sh" load_balancer "$4" "$5" || { echo -e "\n[Hiba] A futtatás leállt!"; exec bash; }' \
+    "echo -ne \"\033]0;\${6}\007\"; cd \"\$1\" && env DISTLB_COOKIE=\"\$2\" \"\$3/load_balancer_start.sh\" load_balancer \"\$4\" \"\$5\" || { echo -e \"\n[Hiba] A futtatás leállt!\"; exec bash; }" \
     _ "$project_root" "$cookie" "$script_dir" "$load_balancer" "$connect_expression" "Load Balancer"
 
-# 3. DATA GENERATOR KÜLÖN ABLAKBAN, NÉVVEL ELÁTVA
+# 3. DATA GENERATOR KÜLÖN ABLAKBAN, NÉVVEL ELLÁTVA
+printf 'Data Generator will connect to: :load_balancer@%s\n' "${host_name}"
+connect_expression="DataGenerator.add_node(:\"load_balancer@${host_name}\")"
+
 gnome-terminal --window -- bash -lc \
-    'echo -ne "\033]0;${5}\007"; cd "$1" && env DISTLB_COOKIE="$2" "$3/data_generator_start.sh" data_generator || { echo -e "\n[Hiba] A futtatás leállt!"; exec bash; }' \
-    _ "$project_root" "$cookie" "$script_dir" "Data Generator"
+    "echo -ne \"\033]0;\${5}\007\"; cd \"\$1\" && env DISTLB_COOKIE=\"\$2\" \"\$3/data_generator_start.sh\" data_generator \"\$4\" || { echo -e \"\n[Hiba] A futtatás leállt!\"; exec bash; }" \
+    _ "$project_root" "$cookie" "$script_dir" "$connect_expression" "Data Generator"

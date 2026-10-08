@@ -8,4 +8,4 @@ if [[ $# -lt 1 || $# -gt 2 ]]; then
 fi
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-exec "$script_dir/start.sh" "$1" consistent_hash "${2:-}" data_generator
+exec "$script_dir/start.sh" "$1" no_load_balance "${2:-}" data_generator

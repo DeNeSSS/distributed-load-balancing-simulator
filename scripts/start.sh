@@ -13,6 +13,7 @@ load_balancer="${2:-consistent_hash}"
 eval_expression="${3:-}"
 application="${4:-server_node}"
 cookie="${DISTLB_COOKIE:-distlb}"
+mix_env="${DISTLB_MIX_ENV:-dev}"
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 project_root="$(cd -- "$script_dir/.." && pwd)"
 
@@ -35,4 +36,4 @@ fi
 iex_args=(--sname "$node_name" --cookie "$cookie" --dot-iex "$eval_file" -S mix run --no-start)
 
 cd "$project_root"
-env MIX_ENV=dev DISTLB_LOAD_BALANCER="$load_balancer" iex "${iex_args[@]}"
+env MIX_ENV="$mix_env" DISTLB_LOAD_BALANCER="$load_balancer" iex "${iex_args[@]}"

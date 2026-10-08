@@ -11,7 +11,7 @@ defmodule DataGenerator.MixProject do
       lockfile: "../../mix.lock",
       elixir: "~> 1.20",
       start_permanent: Mix.env() == :prod,
-      deps: []
+      deps: deps()
     ]
   end
 
@@ -24,6 +24,7 @@ defmodule DataGenerator.MixProject do
 
   def deps do
     [
+      {:server_node, in_umbrella: true},
       {:exsync, "~> 0.4", only: :dev},
       {:ex_doc, "~> 0.34", only: :dev, runtime: false}
     ]

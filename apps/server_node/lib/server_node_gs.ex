@@ -14,7 +14,9 @@ defmodule ServerNode.GenServer do
   @type state :: %{
           task: ServerNode.task(),
           load_balancer: module(),
-          load_balancer_state: ServerNode.load_balancer_state()
+          load_balancer_state: ServerNode.load_balancer_state(),
+          received_request: [term()],
+          load_balancer_mode: :classic | :distributed
         }
 
   ### -------------------------------------------
@@ -37,7 +39,7 @@ defmodule ServerNode.GenServer do
 
     with :ok <- validate_task(task),
          :ok <- validate_load_balancer(load_balancer) do
-      {:ok, %{task: task, load_balancer: load_balancer, lb_state: lb_state}}
+      {:ok, %{task: task, load_balancer: load_balancer, lb_state: lb_state, received_request: [], load_balancer_mode: :distributed}}
     else
       {:error, reason} -> {:stop, reason}
     end
@@ -85,6 +87,10 @@ defmodule ServerNode.GenServer do
     end
   end
 
+  def handle_call({:set_to_loadbalancer_mode, mode}, _from, state) do
+    {:reply, :ok, Map.put(state, :load_balancer_mode, mode)}
+  end
+
   @doc """
   Handles asynchronous task submissions, executing them locally or forwarding them to a peer node.
   """
@@ -97,7 +103,7 @@ defmodule ServerNode.GenServer do
     IO.puts("Task: #{inspect(payload)}")
     task = Map.get(submit_opts, :task, state.task)
 
-    case target_node(submit_opts, state.load_balancer, state.lb_state) do
+    case target_node(submit_opts, state.load_balancer, state.lb_state, state.load_balancer_mode) do
       {:ok, target, next_lb_state} ->
         if target == node() do
           execute_task(target, task, from, payload)
@@ -105,7 +111,7 @@ defmodule ServerNode.GenServer do
           pass_on_task(target, task, from, payload)
         end
 
-        {:noreply, %{state | lb_state: next_lb_state}}
+        {:noreply, %{state | lb_state: next_lb_state, received_request: [payload | state.received_request]}}
 
       {:error, _reason} ->
         {:noreply, state}
@@ -117,18 +123,24 @@ defmodule ServerNode.GenServer do
   ### -------------------------------------------
 
   @doc false
-  @spec target_node(submit_opts, load_balancer, lb_state) :: result
+  @spec target_node(submit_opts, load_balancer, lb_state, load_balancer_mode) :: result
         when submit_opts: map(),
              load_balancer: module(),
              lb_state: term(),
+             load_balancer_mode: :classic | :distributed,
              result: {:ok, node(), term()} | {:error, {:invalid_target_node, term()}}
-  defp target_node(submit_opts, load_balancer, lb_state) do
+  defp target_node(submit_opts, load_balancer, lb_state, load_balancer_mode) do
     case Map.get(submit_opts, :node) do
       target when is_atom(target) and not is_nil(target) ->
         {:ok, target, lb_state}
 
       nil ->
-        nodes = [node() | Cluster.peers()]
+        nodes =
+          if load_balancer_mode == :distributed do
+            [node() | Cluster.peers()]
+          else
+            Cluster.peers()
+          end
 
         case load_balancer.select_node(nodes, lb_state) do
           {target, next_lb_state} when is_atom(target) ->

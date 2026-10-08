@@ -6,7 +6,11 @@ defmodule DataGenerator.Application do
   @impl true
   @spec start(any(), any()) :: {:error, any()} | {:ok, pid()}
   def start(_type, _args) do
-    Supervisor.start_link([],
+    children = [
+      {DataGenerator, []}
+    ]
+
+    Supervisor.start_link(children,
       strategy: :one_for_one,
       name: DataGenerator.Supervisor
     )

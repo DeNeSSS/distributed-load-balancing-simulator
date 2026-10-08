@@ -151,4 +151,11 @@ defmodule ServerNode do
         when task: task(),
              result: :not_implemented
   def set_task(task), do: GenServer.call(__MODULE__, {:set_task, task})
+
+  @spec set_to_loadbalancer_mode(mode) :: result
+        when mode: :classic | :distributed,
+             result: :ok
+  def set_to_loadbalancer_mode(mode) do
+    GenServer.call(__MODULE__, {:set_to_loadbalancer_mode, mode})
+  end
 end
