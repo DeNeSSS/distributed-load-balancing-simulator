@@ -1,7 +1,7 @@
 defmodule LoadBalancer.NoLoadBalance do
-  @behaviour LoadBalancer
+  use LoadBalancer
 
-  def select_node(_nodes, _loadBalancerState) do
+  def select_node(_nodes, _loadBalancerState, _params) do
     {node(), :no_state}
   end
 

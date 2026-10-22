@@ -8,15 +8,33 @@ defmodule ServerNode.GenServer do
   """
 
   use GenServer
+  require Logger
 
   alias ServerNode.{Cluster, LoadBalancer}
 
   @type state :: %{
+          request_queue: [ServerNode.request()],
+          current_load: non_neg_integer(),
+          load_balancer_state: ServerNode.load_balancer_state(),
+          server_spec: server_spec(),
+          statistics_data: statistics_data()
+        }
+
+  @type server_spec :: %{
           task: ServerNode.task(),
           load_balancer: module(),
-          load_balancer_state: ServerNode.load_balancer_state(),
-          received_request: [term()],
-          load_balancer_mode: :classic | :distributed
+          load_balancer_mode: :classic | :distributed,
+          max_load: non_neg_integer()
+        }
+
+  @type statistics_data :: %{
+          received_requests: [{DateTime.t(), term(), term()}],
+          executed_requests: [{DateTime.t(), DateTime.t(), term(), term()}],
+          passed_requests: [{DateTime.t(), term(), term()}],
+          work_log: [
+            {action :: :received | :executed | :passed | :finished, DateTime.t(), term(),
+             non_neg_integer()}
+          ]
         }
 
   ### -------------------------------------------
@@ -39,7 +57,24 @@ defmodule ServerNode.GenServer do
 
     with :ok <- validate_task(task),
          :ok <- validate_load_balancer(load_balancer) do
-      {:ok, %{task: task, load_balancer: load_balancer, lb_state: lb_state, received_request: [], load_balancer_mode: :distributed}}
+      {:ok,
+       %{
+         request_queue: [],
+         load_balancer_state: lb_state,
+         current_load: 0,
+         server_spec: %{
+           task: task,
+           load_balancer: load_balancer,
+           load_balancer_mode: :distributed,
+           max_load: Keyword.get(opts, :max_load, 1)
+         },
+         statistics_data: %{
+           received_requests: [],
+           executed_requests: [],
+           passed_requests: [],
+           work_log: []
+         }
+       }}
     else
       {:error, reason} -> {:stop, reason}
     end
@@ -52,22 +87,45 @@ defmodule ServerNode.GenServer do
   @spec handle_call(request, from, current_state) :: result
         when request:
                :get_load_balancer
+               | :get_server_spec
+               | :get_statistics_data
                | :ping
                | {:set_load_balancer, module(), ServerNode.load_balancer_state()},
              from: GenServer.from(),
              current_state: state(),
-             result: {:reply, String.t() | :pong | :ok | {:error, reason :: term()}, state()}
+             result:
+               {:reply,
+                String.t()
+                | :pong
+                | :ok
+                | server_spec()
+                | statistics_data()
+                | {:error, reason :: term()}, state()}
   def handle_call(:ping, _from, state) do
     {:reply, :pong, state}
   end
 
   def handle_call(:get_load_balancer, _from, state) do
-    {:reply, state.load_balancer.name(), state}
+    {:reply, state.server_spec.load_balancer.name(), state}
+  end
+
+  def handle_call(:get_server_spec, _from, state) do
+    {:reply, state.server_spec, state}
+  end
+
+  def handle_call(:get_statistics_data, _from, state) do
+    {:reply, state.statistics_data, state}
   end
 
   def handle_call({:set_load_balancer, load_balancer, load_balancer_state}, _from, state) do
     with :ok <- validate_load_balancer(load_balancer) do
-      new_state = %{state | load_balancer: load_balancer, lb_state: load_balancer_state}
+      server_spec = %{
+        state.server_spec
+        | load_balancer: load_balancer,
+          load_balancer_state: load_balancer_state
+      }
+
+      new_state = %{state | server_spec: server_spec}
       {:reply, :ok, new_state}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
@@ -75,12 +133,12 @@ defmodule ServerNode.GenServer do
   end
 
   def handle_call(:get_task, _from, state) do
-    {:reply, state.task.name(), state}
+    {:reply, state.server_spec.task.name(), state}
   end
 
   def handle_call({:set_task, task}, _from, state) do
     with :ok <- validate_task(task) do
-      new_state = %{state | task: task}
+      new_state = %{state | server_spec: %{state.server_spec | task: task}}
       {:reply, :ok, new_state}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
@@ -88,7 +146,16 @@ defmodule ServerNode.GenServer do
   end
 
   def handle_call({:set_to_loadbalancer_mode, mode}, _from, state) do
-    {:reply, :ok, Map.put(state, :load_balancer_mode, mode)}
+    {:reply, :ok, %{state | server_spec: %{state.server_spec | load_balancer_mode: mode}}}
+  end
+
+  def handle_call(:get_server_state, _from, state) do
+    {:reply, Map.drop(state, [:server_spec, :load_balancer_state]), state}
+  end
+
+  def handle_call(request, _from, state) do
+    Logger.warning("Unhandled call request: #{inspect(request)}")
+    {:reply, {:error, :unhandled_request}, state}
   end
 
   @doc """
@@ -96,26 +163,28 @@ defmodule ServerNode.GenServer do
   """
   @impl true
   @spec handle_cast(request, current_state) :: result
-        when request: {:submit, payload :: term(), from :: pid(), submit_opts :: map()},
+        when request:
+               {:submit, request_id :: term(), payload :: term(), from :: pid(), options :: map()}
+               | {:task_finished, request_id :: term(), start_t :: term(), end_t :: term(),
+                  payload :: term()},
              current_state: state(),
              result: {:noreply, state()}
-  def handle_cast({:submit, payload, from, submit_opts}, state) do
-    IO.puts("Task: #{inspect(payload)}")
-    task = Map.get(submit_opts, :task, state.task)
+  def handle_cast({:submit, request_id, payload, from, options}, state) do
+    handle_submit({request_id, payload, from, options}, state)
+  end
 
-    case target_node(submit_opts, state.load_balancer, state.lb_state, state.load_balancer_mode) do
-      {:ok, target, next_lb_state} ->
-        if target == node() do
-          execute_task(target, task, from, payload)
-        else
-          pass_on_task(target, task, from, payload)
-        end
+  def handle_cast({:task_finished, request_id, start_t, end_t, payload}, state) do
+    handle_task_finished(request_id, start_t, end_t, payload, state)
+  end
 
-        {:noreply, %{state | lb_state: next_lb_state, received_request: [payload | state.received_request]}}
+  def handle_cast({:connect, peer}, state) do
+    load_balancer_state = state.server_spec.load_balancer.add_node(peer, state.server_spec, state.load_balancer_state)
+    {:noreply, %{state | load_balancer_state: load_balancer_state}}
+  end
 
-      {:error, _reason} ->
-        {:noreply, state}
-    end
+  def handle_cast(request, state) do
+    Logger.warning("Unhandled cast request: #{inspect(request)}")
+    {:noreply, state}
   end
 
   ### -------------------------------------------
@@ -123,58 +192,174 @@ defmodule ServerNode.GenServer do
   ### -------------------------------------------
 
   @doc false
-  @spec target_node(submit_opts, load_balancer, lb_state, load_balancer_mode) :: result
-        when submit_opts: map(),
+  @spec handle_submit(request, state) :: result
+        when request: {request_id :: term(), payload :: term(), from :: pid(), options :: map()},
+             state: state(),
+             result: {:noreply, state()}
+  defp handle_submit({request_id, payload, from, _options}, state) do
+    start_t = DateTime.utc_now()
+    request = %{id: request_id, payload: payload}
+    log(request_id, "request received")
+
+    next_state = route_and_execute(state, from, request)
+
+    statistics_data = %{
+      next_state.statistics_data
+      | received_requests: [
+          {start_t, request_id, payload} | next_state.statistics_data.received_requests
+        ],
+        work_log: [
+          {:received, start_t, request_id, next_state.current_load}
+          | next_state.statistics_data.work_log
+        ]
+    }
+
+    {:noreply, %{next_state | statistics_data: statistics_data}}
+  end
+
+  @doc false
+  @spec handle_task_finished(request_id, start_t, end_t, payload, state) :: result
+        when request_id: term(),
+             start_t: DateTime.t(),
+             end_t: DateTime.t(),
+             payload: term(),
+             state: state(),
+             result: {:noreply, state()}
+  defp handle_task_finished(request_id, start_t, end_t, payload, state) do
+    statistics_data = %{
+      state.statistics_data
+      | executed_requests: [
+          {start_t, end_t, request_id, payload} | state.statistics_data.executed_requests
+        ],
+        work_log: [
+          {:finished, end_t, request_id, max(state.current_load - 1, 0)}
+          | state.statistics_data.work_log
+        ]
+    }
+    log(request_id, "request finished")
+
+    new_state = start_queued_requests(%{state | current_load: max(state.current_load - 1, 0), statistics_data: statistics_data})
+
+    {:noreply, new_state}
+  end
+
+  @doc false
+  @spec start_queued_requests(state) :: state
+        when state: state()
+  defp start_queued_requests(state) when state.current_load < state.server_spec.max_load and state.request_queue != [] do
+    {request_id, payload, from} = List.last!(state.request_queue)
+    log(request_id, "request dequeued for execution")
+    new_state = route_and_execute(state, from, %{id: request_id, payload: payload})
+    start_queued_requests(%{new_state | request_queue: List.delete(state.request_queue, {request_id, payload, from})})
+  end
+
+  defp start_queued_requests(state) do
+    state
+  end
+
+  defp route_and_execute(state, from, request) do
+    {target, next_lb_state} =
+      calculate_target(
+        state,
+        state.server_spec.load_balancer,
+        state.load_balancer_state,
+        state.server_spec.load_balancer_mode,
+        request
+      )
+
+    execute_or_pass_task(target, state, from, request)
+    %{state | load_balancer_state: next_lb_state}
+  end
+
+  @doc false
+  @spec calculate_target(state, load_balancer, lb_state, load_balancer_mode, request) :: result
+        when state: state(),
              load_balancer: module(),
              lb_state: term(),
              load_balancer_mode: :classic | :distributed,
-             result: {:ok, node(), term()} | {:error, {:invalid_target_node, term()}}
-  defp target_node(submit_opts, load_balancer, lb_state, load_balancer_mode) do
-    case Map.get(submit_opts, :node) do
-      target when is_atom(target) and not is_nil(target) ->
-        {:ok, target, lb_state}
-
-      nil ->
-        nodes =
-          if load_balancer_mode == :distributed do
-            [node() | Cluster.peers()]
-          else
-            Cluster.peers()
-          end
-
-        case load_balancer.select_node(nodes, lb_state) do
-          {target, next_lb_state} when is_atom(target) ->
-            {:ok, target, next_lb_state}
-
-          selection ->
-            {:error, {:invalid_target_node, selection}}
-        end
-    end
+             request: %{id: term(), payload: term()},
+             result: {node(), term()}
+  defp calculate_target(state, load_balancer, lb_state, load_balancer_mode, request) do
+    nodes =
+      if load_balancer_mode == :distributed do
+        [node() | Cluster.peers()]
+      else
+        Cluster.peers()
+      end
+    normalize_target(load_balancer.select_node(nodes, lb_state, Map.merge(state, request)), lb_state)
   end
 
-  @doc false
-  @spec execute_task(target, task_mod, from, payload) :: result
+  defp normalize_target({target, next_lb_state}, _lb_state) when is_atom(target),
+    do: {target, next_lb_state}
+
+  defp normalize_target(target, lb_state) when is_atom(target), do: {target, lb_state}
+
+  @spec execute_or_pass_task(target, state, from, payload) :: result
         when target: node(),
-             task_mod: ServerNode.task(),
+             state: state(),
              from: pid(),
              payload: term(),
-             result: {:ok, pid()}
-  defp execute_task(target, task_mod, from, payload) when target == node() do
+             result: state()
+  defp execute_or_pass_task(target, state, from, %{id: request_id, payload: payload})
+       when state.current_load < state.server_spec.max_load and target == node() do
+    start_t = DateTime.utc_now()
+
     Task.start(fn ->
-      result = task_mod.execute(payload)
-      GenServer.cast(from, {:task_result, result})
+      log(request_id, "request execution started")
+      result = state.server_spec.task.execute(payload)
+      GenServer.cast(from, {:task_result, request_id, result})
+      GenServer.cast(ServerNode, {:task_finished, request_id, start_t, DateTime.utc_now(), payload})
     end)
+
+    %{
+      state
+      | current_load: state.current_load + 1,
+        statistics_data: %{
+          state.statistics_data
+          | work_log: [
+              {:executed, start_t, request_id, state.current_load + 1}
+              | state.statistics_data.work_log
+            ]
+        }
+    }
   end
 
-  @doc false
-  @spec pass_on_task(target, task_mod, from, payload) :: result
-        when target: node(),
-             task_mod: ServerNode.task(),
-             from: pid(),
-             payload: term(),
-             result: :ok
-  defp pass_on_task(target, task_mod, from, payload) do
-    ServerNode.remote_submit(payload, target, %{task: task_mod, from: from})
+  defp execute_or_pass_task(target, state, from, %{id: request_id, payload: payload})
+       when target == node() and state.current_load == state.server_spec.max_load do
+    log(request_id, "request queued due to max load reached")
+    %{
+      state
+      | request_queue: [{request_id, payload, from} | state.request_queue]
+    }
+  end
+
+  defp execute_or_pass_task(target, state, from, %{id: request_id, payload: payload}) do
+    passed_t = DateTime.utc_now()
+    log(request_id, "request passed to #{inspect(target)} form #{inspect(node())}")
+
+    ServerNode.remote_submit(payload, target, %{
+      id: request_id,
+      task: state.server_spec.task,
+      from: from
+    })
+
+    %{
+      state
+      | current_load: state.current_load + 1,
+        statistics_data: %{
+          state.statistics_data
+          | passed_requests: [{passed_t, request_id, payload} | state.statistics_data.passed_requests],
+            work_log: [
+              {:passed, passed_t, request_id, state.current_load + 1}
+              | state.statistics_data.work_log
+            ]
+        }
+    }
+  end
+
+  defp log(request_id, message) do
+    Logger.metadata(request_id: request_id)
+    Logger.info("[request_id=#{inspect(request_id)}] #{message}")
   end
 
   @doc false
@@ -196,7 +381,7 @@ defmodule ServerNode.GenServer do
              result: :ok | {:error, {:invalid_load_balancer, term()}}
   defp validate_load_balancer(load_balancer) do
     if is_atom(load_balancer) and Code.ensure_loaded?(load_balancer) and
-         function_exported?(load_balancer, :select_node, 2) do
+         function_exported?(load_balancer, :select_node, 3) do
       :ok
     else
       {:error, {:invalid_load_balancer, load_balancer}}

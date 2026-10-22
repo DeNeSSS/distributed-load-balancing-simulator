@@ -1,17 +1,20 @@
 defmodule LoadBalancer.RoundRobin do
   @moduledoc "Deterministic round-robin routing"
 
-  @behaviour LoadBalancer
+  use LoadBalancer
 
-  def select_node([], _state), do: node()
+  @impl LoadBalancer
+  def name(), do: "Round Robin"
 
-  def select_node(nodes, state) do
+  @impl LoadBalancer
+  def init_state(_params) do
+    %{index: 0}
+  end
+
+  @impl LoadBalancer
+  def select_node(nodes, state, _params) do
     index = Map.get(state, :index, 0)
     node = Enum.at(nodes, rem(index, length(nodes)))
     {node, Map.put(state, :index, index + 1)}
-  end
-
-  def name() do
-    "round-robin"
   end
 end

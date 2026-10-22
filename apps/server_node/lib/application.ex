@@ -7,6 +7,9 @@ defmodule ServerNode.Application do
   @spec start(any(), any()) ::
           {:error, any()} | {:ok, pid()}
   def start(_type, _args) do
+    Logger.metadata(node: node())
+    :ok = add_file_loggers()
+
     children = [
       {ServerNode.Cluster, []},
       {Task.Supervisor, name: ServerNode.TaskSupervisor},
@@ -17,6 +20,17 @@ defmodule ServerNode.Application do
       strategy: :one_for_one,
       name: ServerNode.Supervisor
     )
+  end
+
+  defp add_file_loggers do
+    for {:handler, id, module, config} <- [
+          Application.fetch_env!(:server_node, :info_file_handler),
+          Application.fetch_env!(:server_node, :error_file_handler)
+        ] do
+      :ok = :logger.add_handler(id, module, config)
+    end
+
+    :ok
   end
 
   defp load_balancer do

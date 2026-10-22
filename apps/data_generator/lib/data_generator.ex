@@ -8,7 +8,6 @@ defmodule DataGenerator do
   @type request :: term()
   @type node_select_fun :: ([node()], term() -> {node(), term()} | node())
   @type request_generator_fun :: (non_neg_integer() -> Enumerable.t())
-
   @type state :: %{
           nodes: [node()],
           node_select_fun: node_select_fun(),
@@ -86,7 +85,7 @@ defmodule DataGenerator do
     set_nodes([node | nodes])
   end
 
-   def add_nodes(nodes) do
+  def add_nodes(nodes) do
     registered_nodes = get_nodes()
     set_nodes(nodes ++ registered_nodes)
   end
@@ -225,6 +224,7 @@ defmodule DataGenerator do
   end
 
   def handle_call(:get_nodes, _from, state), do: {:reply, state.nodes, state}
+
   def handle_call({:set_nodes, nodes}, _from, state) do
     case connect_nodes(nodes) do
       :ok ->
@@ -257,11 +257,11 @@ defmodule DataGenerator do
   """
   @impl true
   @spec handle_cast(message, current_state) :: result
-        when message: {:task_result, term()} | term(),
+        when message: {:task_result, term(), term()} | term(),
              current_state: state(),
              result: {:noreply, state()}
-  def handle_cast({:task_result, result}, state) do
-    IO.puts("[DataGenerator] Received task result: #{inspect(result)}")
+  def handle_cast({:task_result, request_id, result}, state) do
+    IO.puts("[DataGenerator] Received task result #{inspect(request_id)}: #{inspect(result)}")
     {:noreply, state}
   end
 
@@ -280,7 +280,6 @@ defmodule DataGenerator do
              current_state: state(),
              result: {[request()], state()}
   defp dispatch_requests(_count, _interval_ms, %{nodes: []} = state) do
-    {:error, :no_nodes_configured}
     {[], state}
   end
 
@@ -289,7 +288,9 @@ defmodule DataGenerator do
     base_delay = if count > 0 and interval_ms > 0, do: div(interval_ms, count), else: 0
 
     next_select_state =
-      Enum.reduce(requests, state.node_select_state, fn payload, acc_select_state ->
+      requests
+      |> Enum.with_index(1)
+      |> Enum.reduce(state.node_select_state, fn {payload, index}, acc_select_state ->
         if base_delay > 0 do
           Process.sleep(jitter_delay(base_delay))
         end
@@ -297,7 +298,7 @@ defmodule DataGenerator do
         {target_node, updated_select_state} =
           select_target_node(state.node_select_fun, state.nodes, acc_select_state)
 
-        ServerNode.remote_submit(payload, target_node, %{from: self()})
+        ServerNode.remote_submit(payload, target_node, %{from: self(), id: "request-#{index}"})
         updated_select_state
       end)
 

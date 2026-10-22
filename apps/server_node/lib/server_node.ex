@@ -6,6 +6,7 @@ defmodule ServerNode do
   alias ServerNode.Cluster
 
   @type task :: module()
+  @type request :: %{id: term(), payload: term()}
   @type start_options :: keyword()
   @type options :: keyword()
   @type load_balancer_state :: map()
@@ -13,7 +14,9 @@ defmodule ServerNode do
           optional(:task) => task(),
           optional(:from) => pid(),
           optional(:node) => node(),
-          optional(:key) => term()
+          optional(:key) => term(),
+          optional(:id) => term(),
+          optional(:request_id) => term()
         }
 
   @doc """
@@ -55,7 +58,13 @@ defmodule ServerNode do
         when peer: node(),
              result: {:ok, String.t() | boolean()} | {:error, term()}
   def connect(peer) when is_atom(peer) do
-    Cluster.connect(peer)
+    case Cluster.connect(peer) do
+      {:ok, _} = result ->
+        GenServer.cast(__MODULE__, {:connect, peer})
+        result
+      error ->
+        error
+    end
   end
 
   @doc """
@@ -70,25 +79,31 @@ defmodule ServerNode do
   @doc """
   Executes a task locally or forwards it to a selected peer.
 
+  Use `submit(id, payload, target_node)` when the request ID and target node
+  are already known.
+
   The task module must implement `ServerNode.Task`. Pass `key: value` in options
   to make routing stable for the same key, or `node: node()` to target a peer directly.
   """
-  @spec submit(payload, options) :: result
-        when payload: term(),
+  @spec submit(request_id, payload, options) :: result
+        when request_id: term(),
+             payload: term(),
              options: submit_options() | node(),
              result: :ok
-  def submit(payload, options \\ %{})
+  def submit(request_id, payload, options \\ %{})
 
-  def submit(payload, target_node) when is_atom(target_node) do
-    submit(payload, %{node: target_node, from: self()})
+  def submit(request_id, payload, options) when is_map(options) do
+    from = Map.get(options, :from, self())
+    GenServer.cast(__MODULE__, {:submit, request_id, payload, from, options})
   end
 
-  def submit(payload, %{from: from} = options) when is_map(options) do
-    GenServer.cast(__MODULE__, {:submit, payload, from, options})
-  end
-
-  def submit(payload, options) when is_map(options) do
-    GenServer.cast(__MODULE__, {:submit, payload, self(), options})
+  @spec submit(id, payload, target_node) :: result
+        when id: term(),
+             payload: term(),
+             target_node: node(),
+             result: :ok
+  def submit(id, payload, target_node) when is_atom(target_node) do
+    submit(payload, %{id: id, node: target_node, from: self()})
   end
 
   @doc """
@@ -102,7 +117,8 @@ defmodule ServerNode do
   def remote_submit(payload, target_node, options \\ %{})
       when is_atom(target_node) and is_map(options) do
     from = Map.get(options, :from, self())
-    GenServer.cast({__MODULE__, target_node}, {:submit, payload, from, options})
+    request_id = Map.get(options, :id, Map.get(options, :request_id, make_ref()))
+    GenServer.cast({__MODULE__, target_node}, {:submit, request_id, payload, from, [[options]]})
   end
 
   @doc """
@@ -119,12 +135,34 @@ defmodule ServerNode do
   end
 
   @doc """
-  Returns the currently configured load balancer module.
+  Returns the task and load balancer configuration of the server node.
   """
-  @spec get_load_balancer() :: result
-        when result: String.t()
-  def get_load_balancer do
-    GenServer.call(__MODULE__, :get_load_balancer)
+  @spec get_server_spec() :: result
+        when result: ServerNode.GenServer.server_spec()
+  def get_server_spec do
+    GenServer.call(__MODULE__, :get_server_spec)
+  end
+
+  @doc """
+  Returns the request timing statistics collected by the server node.
+  """
+  @spec get_statistics_data() :: result
+        when result: ServerNode.GenServer.statistics_data()
+  def get_statistics_data do
+    GenServer.call(__MODULE__, :get_statistics_data)
+  end
+
+  @doc """
+  Returns the active server state.
+  """
+  @spec get_server_state() :: result
+        when result: %{
+          request_queue: [ServerNode.request()],
+          current_load: non_neg_integer(),
+          load_balancer_state: ServerNode.load_balancer_state()
+        }
+  def get_server_state do
+    GenServer.call(__MODULE__, :get_server_state)
   end
 
   @doc """
@@ -151,6 +189,15 @@ defmodule ServerNode do
         when task: task(),
              result: :not_implemented
   def set_task(task), do: GenServer.call(__MODULE__, {:set_task, task})
+
+    @doc """
+  Returns the currently configured load balancer module.
+  """
+  @spec get_load_balancer() :: result
+        when result: String.t()
+  def get_load_balancer do
+    GenServer.call(__MODULE__, :get_load_balancer)
+  end
 
   @spec set_to_loadbalancer_mode(mode) :: result
         when mode: :classic | :distributed,

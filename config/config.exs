@@ -9,6 +9,9 @@
 # move said applications out of the umbrella.
 import Config
 
+import_config "logger_info.exs"
+import_config "logger_error.exs"
+
 # Sample configuration:
 #
 #     config :logger, :default_handler,
