@@ -196,7 +196,7 @@ defmodule ServerNode.GenServer do
         when request: {request_id :: term(), payload :: term(), from :: pid(), options :: map()},
              state: state(),
              result: {:noreply, state()}
-  defp handle_submit({request_id, payload, from, _options}, state) do
+  defp handle_submit({request_id, payload, from, _options}, state) when state.current_load < state.server_spec.max_load do
     start_t = DateTime.utc_now()
     request = %{id: request_id, payload: payload}
     log(request_id, "request received")
@@ -213,8 +213,18 @@ defmodule ServerNode.GenServer do
           | next_state.statistics_data.work_log
         ]
     }
-
+    IO.puts("Current load: #{next_state.current_load} Queue length: #{length(next_state.request_queue)}")
     {:noreply, %{next_state | statistics_data: statistics_data}}
+  end
+
+  defp handle_submit({request_id, payload, from, _options}, state) do
+    log(request_id, "request queued")
+    new_state = %{
+      state
+      | request_queue: [{request_id, payload, from} | state.request_queue]
+    }
+    IO.puts("Current load: #{new_state.current_load} Queue length: #{length(new_state.request_queue)}")
+    {:noreply, new_state}
   end
 
   @doc false
@@ -248,7 +258,7 @@ defmodule ServerNode.GenServer do
         when state: state()
   defp start_queued_requests(state) when state.current_load < state.server_spec.max_load and state.request_queue != [] do
     {request_id, payload, from} = List.last!(state.request_queue)
-    log(request_id, "request dequeued for execution")
+    log(request_id, "request dequeued")
     new_state = route_and_execute(state, from, %{id: request_id, payload: payload})
     start_queued_requests(%{new_state | request_queue: List.delete(state.request_queue, {request_id, payload, from})})
   end
@@ -267,8 +277,8 @@ defmodule ServerNode.GenServer do
         request
       )
 
-    execute_or_pass_task(target, state, from, request)
-    %{state | load_balancer_state: next_lb_state}
+    new_state = execute_or_pass_task(target, state, from, request)
+    %{new_state | load_balancer_state: next_lb_state}
   end
 
   @doc false
@@ -358,8 +368,7 @@ defmodule ServerNode.GenServer do
   end
 
   defp log(request_id, message) do
-    Logger.metadata(request_id: request_id)
-    Logger.info("[request_id=#{inspect(request_id)}] #{message}")
+    Logger.info("[request_id=#{inspect(request_id)}] [message=\"#{message}\"]")
   end
 
   @doc false
