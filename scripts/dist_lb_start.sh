@@ -75,10 +75,10 @@ sleep "${DISTLB_STARTUP_DELAY:-2}"
 # --- 2. ABLAK: Data Generator (Közvetlenül a workerekkel) ---
 service_args=(--window)
 
-dg_cmd='echo -ne "\033]0;Data Generator\007"; cd "$1" && env DISTLB_COOKIE="$2" "$3/start.sh" -n data_generator -a data_generator -e "$4" || { echo -e "\n[Hiba] A futtatás leállt!"; exec bash; }'
+dg_cmd='echo -ne "\033]0;Generator\007"; cd "$1" && env DISTLB_COOKIE="$2" "$3/start.sh" -n generator -a generator -e "$4" || { echo -e "\n[Hiba] A futtatás leállt!"; exec bash; }'
 
 # Itt regisztráljuk be a node-okat az add_nodes segítségével, majd indítjuk a forgalmat
-data_expression="Process.sleep(3000); DataGenerator.add_nodes(${worker_nodes_elixir}); DataGenerator.generate_traffic(${request_count}) |> IO.inspect(label: \"generated requests\")"
+data_expression="Process.sleep(3000); Generator.add_nodes(${worker_nodes_elixir}); Generator.generate_traffic(${request_count}) |> IO.inspect(label: \"generated requests\")"
 safe_data="${data_expression//\"/\\\"}" 
 
 service_args+=(--command="bash -lc '$dg_cmd' _ \"${project_root}\" \"${cookie}\" \"${script_dir}\" \"${safe_data}\"")

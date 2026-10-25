@@ -1,4 +1,4 @@
-defmodule DataGenerator do
+defmodule Generator do
   @moduledoc """
   Generates request data for local and distributed load tests.
   """
@@ -20,7 +20,7 @@ defmodule DataGenerator do
   ### -------------------------------------------
 
   @doc """
-  Starts the DataGenerator GenServer linked to the current process.
+  Starts the Generator GenServer linked to the current process.
   """
   @spec start_link(options) :: result
         when options: keyword(),
@@ -149,7 +149,7 @@ defmodule DataGenerator do
   ### -------------------------------------------
 
   @doc """
-  Initializes the DataGenerator state with default or provided options.
+  Initializes the Generator state with default or provided options.
   """
   @impl true
   @spec init(options) :: result
@@ -248,7 +248,7 @@ defmodule DataGenerator do
              current_state: state(),
              result: {:noreply, state()}
   def handle_cast({:task_result, request_id, result}, state) do
-    IO.puts("[DataGenerator] Received task result #{inspect(request_id)}: #{inspect(result)}")
+    IO.puts("[Generator] Received task result #{inspect(request_id)}: #{inspect(result)}")
     {:noreply, state}
   end
 
@@ -266,7 +266,8 @@ defmodule DataGenerator do
              interval_ms: non_neg_integer(),
              current_state: state(),
              result: {[request()], state()}
-  defp dispatch_requests(count, _interval_ms, %{nodes: nodes} = state) when nodes == [] or count == 0 do
+  defp dispatch_requests(count, _interval_ms, %{nodes: nodes} = state)
+       when nodes == [] or count == 0 do
     {[], state}
   end
 

@@ -1,4 +1,4 @@
-defmodule DataGenerator.Application do
+defmodule Generator.Application do
   @moduledoc "Application callback for the data generator."
 
   use Application
@@ -7,12 +7,12 @@ defmodule DataGenerator.Application do
   @spec start(any(), any()) :: {:error, any()} | {:ok, pid()}
   def start(_type, _args) do
     children = [
-      {DataGenerator, []}
+      {Generator, []}
     ]
 
     Supervisor.start_link(children,
       strategy: :one_for_one,
-      name: DataGenerator.Supervisor
+      name: Generator.Supervisor
     )
   end
 end

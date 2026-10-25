@@ -1,9 +1,9 @@
-defmodule DataGeneratorTest do
+defmodule GeneratorTest do
   use ExUnit.Case
 
   describe "generate/1" do
     test "generates the requested number of request payloads" do
-      requests = DataGenerator.generate(3)
+      requests = Generator.generate(3)
 
       assert length(requests) == 3
 
@@ -20,7 +20,7 @@ defmodule DataGeneratorTest do
     end
 
     test "returns an empty list for zero requests" do
-      assert DataGenerator.generate(0) == []
+      assert Generator.generate(0) == []
     end
   end
 end

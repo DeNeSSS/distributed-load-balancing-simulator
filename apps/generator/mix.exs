@@ -1,9 +1,9 @@
-defmodule DataGenerator.MixProject do
+defmodule Generator.MixProject do
   use Mix.Project
 
   def project do
     [
-      app: :data_generator,
+      app: :generator,
       version: "0.1.0",
       build_path: "../../_build",
       config_path: "../../config/config.exs",
@@ -18,7 +18,7 @@ defmodule DataGenerator.MixProject do
   def application do
     [
       extra_applications: [:logger],
-      mod: {DataGenerator.Application, []}
+      mod: {Generator.Application, []}
     ]
   end
 

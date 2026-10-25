@@ -23,7 +23,7 @@ Az umbrella további appjai:
   term lehet.
 - **`load_balancer`**: a `ServerNode.LoadBalancer` állapotmentes interface és
   a `ServerNode.LoadBalancer.ConsistentHash` stratégia.
-- **`data_generator`**: `DataGenerator.generate/1` segítségével teszt- és
+- **`generator`**: `Generator.generate/1` segítségével teszt- és
   terhelési kéréseket állít elő.
 
 `server_node` compile-time függősége a `task` és a `load_balancer` appokra

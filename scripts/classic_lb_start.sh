@@ -74,8 +74,8 @@ service_args+=(--command="bash -lc '$lb_cmd' _ \"${project_root}\" \"${cookie}\"
 service_args+=(--tab)
 
 # 2. Fül: Data Generator (Regisztrálja a Load Balancert és forgalmat indít)
-dg_cmd='echo -ne "\033]0;Data Generator\007"; cd "$1" && env DISTLB_COOKIE="$2" "$3/start.sh" -n data_generator -a data_generator -e "$4" || { echo -e "\n[Hiba] A futtatás leállt!"; exec bash; }'
-data_expression="Process.sleep(3000); DataGenerator.add_nodes([:\"load_balancer@${host_name}\"]); DataGenerator.generate_traffic(${request_count}) |> IO.inspect(label: \"generated requests\")"
+dg_cmd='echo -ne "\033]0;Generator\007"; cd "$1" && env DISTLB_COOKIE="$2" "$3/start.sh" -n generator -a generator -e "$4" || { echo -e "\n[Hiba] A futtatás leállt!"; exec bash; }'
+data_expression="Process.sleep(3000); Generator.add_nodes([:\"load_balancer@${host_name}\"]); Generator.generate_traffic(${request_count}) |> IO.inspect(label: \"generated requests\")"
 safe_data="${data_expression//\"/\\\"}"
 service_args+=(--command="bash -lc '$dg_cmd' _ \"${project_root}\" \"${cookie}\" \"${script_dir}\" \"${safe_data}\"")
 

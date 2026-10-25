@@ -37,9 +37,9 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 project_root="$(cd -- "$script_dir/.." && pwd)"
 
 case "$application" in
-    server_node|data_generator) ;;
+    server_node|generator) ;;
     *)
-        printf 'APPLICATION must be server_node or data_generator\n' >&2
+        printf 'APPLICATION must be server_node or generator\n' >&2
         exit 64
         ;;
 esac

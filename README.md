@@ -20,7 +20,7 @@ mix compile
 
 ## Appok
 
-- `data_generator`: teszt- és terhelési kérések generálása.
+- `generator`: teszt- és terhelési kérések generálása.
 - `task`: a feladatok `execute/1` szerződése és az alap `Echo` task.
 - `load_balancer`: a node-választási szerződés és a `ConsistentHash` stratégia.
 - `server_node`: klaszterkapcsolatok, dispatch és távoli task-végrehajtás.
@@ -28,14 +28,14 @@ mix compile
 ### Függőségi irányok
 
 ```text
-data_generator       task
+generator       task
 											 ^
 											 |
 load_balancer ---------+----> server_node
 ```
 
 Pontosabban a `server_node` függ a `task` és a `load_balancer` appoktól. A
-`data_generator` önálló, ezért tesztadatok vagy terhelési kérések előállítására
+`generator` önálló, ezért tesztadatok vagy terhelési kérések előállítására
 használható anélkül, hogy a klaszter futna.
 
 ## Futtatás
@@ -127,18 +127,18 @@ A szerepkörök külön is indíthatók:
 ```sh
 ./scripts/server_node_start.sh worker1 no_load_balance
 ./scripts/load_balancer_start.sh load_balancer round_robin
-./scripts/data_generator_start.sh data_generator
+./scripts/generator_start.sh generator
 ```
 
 A worker és a load balancer a `server_node` applicationt indítja, a data
-generator pedig csak a `data_generator` applicationt. Az umbrella többi
+generator pedig csak a `generator` applicationt. Az umbrella többi
 applicationje nem indul el automatikusan.
 
-A `data_generator` app `DataGenerator.generate/1` függvénye kéréseket állít
+A `generator` app `Generator.generate/1` függvénye kéréseket állít
 elő. Minden kérés tartalmaz egy pozitív azonosítót, routing kulcsot és payloadot:
 
 ```elixir
-DataGenerator.generate(2)
+Generator.generate(2)
 # [
 #   %{id: 123, key: "request-1", payload: %{sequence: 1}},
 #   %{id: 456, key: "request-2", payload: %{sequence: 2}}
@@ -152,7 +152,7 @@ pozícióból származik, ezért a generált adatok routing-tesztekben is haszn�
 
 ```text
 apps/
-	data_generator/  # teszt- és terhelési adatok
+	generator/  # teszt- és terhelési adatok
 	load_balancer/   # node-választási stratégia
 	server_node/     # klaszter és task-dispatch
 	task/            # task interface és alap taskok
