@@ -199,10 +199,10 @@ defmodule ServerNode do
     GenServer.call(__MODULE__, :get_load_balancer)
   end
 
-  @spec set_to_loadbalancer_mode(mode) :: result
+  @spec set_mode(mode) :: result
         when mode: :classic | :distributed,
              result: :ok
-  def set_to_loadbalancer_mode(mode) do
-    GenServer.call(__MODULE__, {:set_to_loadbalancer_mode, mode})
+  def set_mode(mode) do
+    GenServer.call(__MODULE__, {:set_mode, mode})
   end
 end

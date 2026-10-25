@@ -12,6 +12,6 @@ defmodule LoadBalancer.IpHash do
 
   @impl LoadBalancer
   def name() do
-    "consistent hash"
+    "ip  hash"
   end
 end

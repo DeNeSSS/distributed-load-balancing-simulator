@@ -30,19 +30,6 @@ defmodule DataGenerator do
   end
 
   @doc """
-  Generates `count` request payloads immediately and submits them to the given `nodes`.
-  Updates the stored target nodes list before dispatching.
-  """
-  @spec generate_traffic(nodes, count) :: result
-        when nodes: [node()],
-             count: non_neg_integer(),
-             result: :ok
-  def generate_traffic(nodes, count) do
-    :ok = set_nodes(nodes)
-    GenServer.call(__MODULE__, {:generate_traffic, count})
-  end
-
-  @doc """
   Generates `count` requests utilizing the currently configured nodes in state.
   """
   @spec generate_traffic(count) :: result
@@ -279,7 +266,7 @@ defmodule DataGenerator do
              interval_ms: non_neg_integer(),
              current_state: state(),
              result: {[request()], state()}
-  defp dispatch_requests(_count, _interval_ms, %{nodes: []} = state) do
+  defp dispatch_requests(count, _interval_ms, %{nodes: nodes} = state) when nodes == [] or count == 0 do
     {[], state}
   end
 

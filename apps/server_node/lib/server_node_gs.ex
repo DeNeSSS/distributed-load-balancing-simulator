@@ -10,8 +10,6 @@ defmodule ServerNode.GenServer do
   use GenServer
   require Logger
 
-  alias ServerNode.{Cluster, LoadBalancer}
-
   @type state :: %{
           request_queue: [ServerNode.request()],
           current_load: non_neg_integer(),
@@ -19,6 +17,12 @@ defmodule ServerNode.GenServer do
           server_spec: server_spec(),
           statistics_data: statistics_data()
         }
+
+  # @type runtime_state :: %{
+  #         request_queue: [ServerNode.request()],
+  #         current_load: non_neg_integer(),
+  #         load_balancer_state: ServerNode.load_balancer_state()
+  #       }
 
   @type server_spec :: %{
           task: ServerNode.task(),
@@ -52,7 +56,7 @@ defmodule ServerNode.GenServer do
                | {:stop, {:invalid_load_balancer, term()} | {:invalid_task, term()}}
   def init(opts) do
     task = Keyword.get(opts, :task, ServerNode.Task.Echo)
-    load_balancer = Keyword.get(opts, :load_balancer, LoadBalancer.ConsistentHash)
+    load_balancer = Keyword.get(opts, :load_balancer, LoadBalancer.RoundRobin)
     lb_state = Keyword.get(opts, :load_balancer_state, %{})
 
     with :ok <- validate_task(task),
@@ -145,7 +149,7 @@ defmodule ServerNode.GenServer do
     end
   end
 
-  def handle_call({:set_to_loadbalancer_mode, mode}, _from, state) do
+  def handle_call({:set_mode, mode}, _from, state) do
     {:reply, :ok, %{state | server_spec: %{state.server_spec | load_balancer_mode: mode}}}
   end
 
@@ -199,7 +203,7 @@ defmodule ServerNode.GenServer do
   defp handle_submit({request_id, payload, from, _options}, state) when state.current_load < state.server_spec.max_load do
     start_t = DateTime.utc_now()
     request = %{id: request_id, payload: payload}
-    log(request_id, "request received")
+    log(request_id, "received")
 
     next_state = route_and_execute(state, from, request)
 
@@ -213,17 +217,15 @@ defmodule ServerNode.GenServer do
           | next_state.statistics_data.work_log
         ]
     }
-    IO.puts("Current load: #{next_state.current_load} Queue length: #{length(next_state.request_queue)}")
     {:noreply, %{next_state | statistics_data: statistics_data}}
   end
 
   defp handle_submit({request_id, payload, from, _options}, state) do
-    log(request_id, "request queued")
+    log(request_id, "queued")
     new_state = %{
       state
       | request_queue: [{request_id, payload, from} | state.request_queue]
     }
-    IO.puts("Current load: #{new_state.current_load} Queue length: #{length(new_state.request_queue)}")
     {:noreply, new_state}
   end
 
@@ -246,7 +248,7 @@ defmodule ServerNode.GenServer do
           | state.statistics_data.work_log
         ]
     }
-    log(request_id, "request finished")
+    log(request_id, "finished")
 
     new_state = start_queued_requests(%{state | current_load: max(state.current_load - 1, 0), statistics_data: statistics_data})
 
@@ -258,7 +260,7 @@ defmodule ServerNode.GenServer do
         when state: state()
   defp start_queued_requests(state) when state.current_load < state.server_spec.max_load and state.request_queue != [] do
     {request_id, payload, from} = List.last!(state.request_queue)
-    log(request_id, "request dequeued")
+    log(request_id, "dequeued")
     new_state = route_and_execute(state, from, %{id: request_id, payload: payload})
     start_queued_requests(%{new_state | request_queue: List.delete(state.request_queue, {request_id, payload, from})})
   end
@@ -267,42 +269,22 @@ defmodule ServerNode.GenServer do
     state
   end
 
+  @spec route_and_execute(state, from, request) :: state
+        when state: state(),
+             from: pid(),
+             request: %{id: term(), payload: term()}
   defp route_and_execute(state, from, request) do
-    {target, next_lb_state} =
-      calculate_target(
-        state,
-        state.server_spec.load_balancer,
-        state.load_balancer_state,
-        state.server_spec.load_balancer_mode,
-        request
-      )
+    load_balancer = state.server_spec.load_balancer
+    nodes = case state.server_spec.load_balancer_mode do
+      :classic -> ServerNode.peers()
+      :distributed -> [node() | ServerNode.peers()]
+    end
+    server_args = Map.merge(state, request)
+    {target, next_lb_state} = load_balancer.select_node(nodes, state.load_balancer_state, server_args)
 
     new_state = execute_or_pass_task(target, state, from, request)
     %{new_state | load_balancer_state: next_lb_state}
   end
-
-  @doc false
-  @spec calculate_target(state, load_balancer, lb_state, load_balancer_mode, request) :: result
-        when state: state(),
-             load_balancer: module(),
-             lb_state: term(),
-             load_balancer_mode: :classic | :distributed,
-             request: %{id: term(), payload: term()},
-             result: {node(), term()}
-  defp calculate_target(state, load_balancer, lb_state, load_balancer_mode, request) do
-    nodes =
-      if load_balancer_mode == :distributed do
-        [node() | Cluster.peers()]
-      else
-        Cluster.peers()
-      end
-    normalize_target(load_balancer.select_node(nodes, lb_state, Map.merge(state, request)), lb_state)
-  end
-
-  defp normalize_target({target, next_lb_state}, _lb_state) when is_atom(target),
-    do: {target, next_lb_state}
-
-  defp normalize_target(target, lb_state) when is_atom(target), do: {target, lb_state}
 
   @spec execute_or_pass_task(target, state, from, payload) :: result
         when target: node(),
@@ -315,7 +297,7 @@ defmodule ServerNode.GenServer do
     start_t = DateTime.utc_now()
 
     Task.start(fn ->
-      log(request_id, "request execution started")
+      log(request_id, "execution started")
       result = state.server_spec.task.execute(payload)
       GenServer.cast(from, {:task_result, request_id, result})
       GenServer.cast(ServerNode, {:task_finished, request_id, start_t, DateTime.utc_now(), payload})
@@ -334,18 +316,9 @@ defmodule ServerNode.GenServer do
     }
   end
 
-  defp execute_or_pass_task(target, state, from, %{id: request_id, payload: payload})
-       when target == node() and state.current_load == state.server_spec.max_load do
-    log(request_id, "request queued due to max load reached")
-    %{
-      state
-      | request_queue: [{request_id, payload, from} | state.request_queue]
-    }
-  end
-
   defp execute_or_pass_task(target, state, from, %{id: request_id, payload: payload}) do
     passed_t = DateTime.utc_now()
-    log(request_id, "request passed to #{inspect(target)} form #{inspect(node())}")
+    log(request_id, "passed to #{inspect(format_node_name(target))} form #{inspect(format_node_name(node()))}")
 
     ServerNode.remote_submit(payload, target, %{
       id: request_id,
@@ -353,18 +326,10 @@ defmodule ServerNode.GenServer do
       from: from
     })
 
-    %{
-      state
-      | current_load: state.current_load + 1,
-        statistics_data: %{
-          state.statistics_data
-          | passed_requests: [{passed_t, request_id, payload} | state.statistics_data.passed_requests],
-            work_log: [
-              {:passed, passed_t, request_id, state.current_load + 1}
-              | state.statistics_data.work_log
-            ]
-        }
-    }
+    %{state | statistics_data: %{state.statistics_data |
+      passed_requests: [{passed_t, request_id, payload} | state.statistics_data.passed_requests],
+      work_log: [{:passed, passed_t, request_id, state.current_load} | state.statistics_data.work_log]
+    }}
   end
 
   defp log(request_id, message) do
@@ -395,5 +360,12 @@ defmodule ServerNode.GenServer do
     else
       {:error, {:invalid_load_balancer, load_balancer}}
     end
+  end
+
+  defp format_node_name(node) when is_atom(node) do
+    node
+    |> Atom.to_string()
+    |> String.split("@")
+    |> List.first()
   end
 end

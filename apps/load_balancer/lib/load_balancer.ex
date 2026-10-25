@@ -1,7 +1,7 @@
 defmodule LoadBalancer do
   @moduledoc "Behaviour for stateless node-selection strategies."
 
-  @callback select_node(nodes :: [node()], state :: term(), params :: term()) :: {node(), term()}
+  @callback select_node(nodes :: [node()], state :: term(), params :: term()) :: {node(), new_state :: term()}
   @callback add_node(node :: node(), params :: term(), state :: term()) :: state :: term()
   @callback remove_node(node :: node(), state :: term()) :: term()
   @callback init_state(params :: term()) :: term()

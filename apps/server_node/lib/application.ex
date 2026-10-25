@@ -13,7 +13,7 @@ defmodule ServerNode.Application do
     children = [
       {ServerNode.Cluster, []},
       {Task.Supervisor, name: ServerNode.TaskSupervisor},
-      {ServerNode, load_balancer: load_balancer()}
+      {ServerNode, load_balancer: load_balancer(), task: task()}
     ]
 
     Supervisor.start_link(children,
@@ -34,11 +34,22 @@ defmodule ServerNode.Application do
   end
 
   defp load_balancer do
-    case System.get_env("DISTLB_LOAD_BALANCER", "consistent_hash") do
+    case System.get_env("LOAD_BALANCER", "round_robin") do
       "no_load_balance" -> LoadBalancer.NoLoadBalance
       "round_robin" -> LoadBalancer.RoundRobin
-      "consistent_hash" -> LoadBalancer.ConsistentHash
+      "weighted_round_robin" -> LoadBalancer.WeightedRoundRobin
+      "ip_hash" -> LoadBalancer.IpHash
+      "least_task" -> LoadBalancer.LeastTask
+      "min_response_time" -> LoadBalancer.MinResponseTime
       name -> raise "unknown DISTLB_LOAD_BALANCER: #{name}"
+    end
+  end
+
+  defp task do
+    case System.get_env("TASK", "default") do
+      "default" -> ServerNode.Task.Echo
+      "timer" -> ServerNode.Task.Timer
+      name -> raise "unknown TASK: #{name}"
     end
   end
 end
