@@ -80,6 +80,12 @@ ServerNode.submit(:payload, node: node())
 ServerNode.submit(:payload, node())
 ```
 
+Minden submit metadata-ja tartalmazza a `:hop_count` mezőt; ha a beküldő nem
+adja meg, `0` értékkel inicializálódik, majd minden távoli továbbadáskor nő
+eggyel. A teljes metadata a load-balancer paramétereinek `:metadata` mezőjében
+érhető el, és a server node a request részeként (`:id`, `:payload`,
+`:metadata`) tárolja.
+
 A lokális végrehajtás `{:ok, result}`, a validációs vagy távoli RPC hiba
 `{:error, reason}` eredményt ad.
 
@@ -132,4 +138,3 @@ mix format --check-formatted
 
 Az alkalmazás jelenlegi tesztjei a lokális végrehajtást, determinisztikus
 routingot, hibás task-validációt és a peer-lista lekérdezését fedik le.
-

@@ -107,7 +107,6 @@ defmodule ServerNode.Cluster do
   end
 
   def handle_call({:accept_connection, peer}, _from, state) do
-    IO.puts(:ok_conn)
     {:reply, :ok, MapSet.put(state, peer)}
   end
 

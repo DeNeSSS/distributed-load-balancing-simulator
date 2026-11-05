@@ -73,7 +73,9 @@ ServerNode.submit(%{value: 42}, key: "session-1")
 ### Hot code reload fejlesztés közben
 
 Az `./start.sh` fejlesztői Mix környezetben indul, ezért automatikusan elindul
-a projektben lévő `Remix` watcher is. Az `apps/` alatti `.ex` és `.exs` fájlok
+a projektben lévő ExSync watcher is. A fejlesztői fordításból a protokoll-
+konszolidáció ki van kapcsolva, mert az ExSync 0.4.1 nem tudja biztonságosan
+újratölteni a konszolidált beam fájlokat. Az `apps/` alatti `.ex` és `.exs` fájlok
 mentése után legfeljebb egy másodpercen belül újrafordítja és betölti a
 módosult modulokat az adott futó node-ba. Több node esetén minden node-ot a
 saját termináljában kell `./start.sh`-tal indítani, így mindegyik külön figyeli
@@ -165,4 +167,3 @@ mix.exs            # umbrella projekt
 ```sh
 mix test
 ```
-

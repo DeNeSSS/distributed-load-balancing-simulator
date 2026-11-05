@@ -32,9 +32,9 @@ defmodule ServerNode.GenServer do
         }
 
   @type statistics_data :: %{
-          received_requests: [{DateTime.t(), term(), term()}],
-          executed_requests: [{DateTime.t(), DateTime.t(), term(), term()}],
-          passed_requests: [{DateTime.t(), term(), term()}],
+          received_requests: [{DateTime.t(), ServerNode.request()}],
+          executed_requests: [{DateTime.t(), DateTime.t(), ServerNode.request()}],
+          passed_requests: [{DateTime.t(), ServerNode.request()}],
           work_log: [
             {action :: :received | :executed | :passed | :finished, DateTime.t(), term(),
              non_neg_integer()}
@@ -50,7 +50,7 @@ defmodule ServerNode.GenServer do
   """
   @impl true
   @spec init(opts) :: result
-        when opts: ServerNode.options(),
+        when opts: ServerNode.start_options(),
              result:
                {:ok, state()}
                | {:stop, {:invalid_load_balancer, term()} | {:invalid_task, term()}}
@@ -168,21 +168,23 @@ defmodule ServerNode.GenServer do
   @impl true
   @spec handle_cast(request, current_state) :: result
         when request:
-               {:submit, request_id :: term(), payload :: term(), from :: pid(), options :: map()}
+               {:submit, ServerNode.request()}
                | {:task_finished, request_id :: term(), start_t :: term(), end_t :: term(),
-                  payload :: term()},
+                  ServerNode.request()},
              current_state: state(),
              result: {:noreply, state()}
-  def handle_cast({:submit, request_id, payload, from, options}, state) do
-    handle_submit({request_id, payload, from, options}, state)
+  def handle_cast({:submit, request}, state) do
+    handle_submit(request, state)
   end
 
-  def handle_cast({:task_finished, request_id, start_t, end_t, payload}, state) do
-    handle_task_finished(request_id, start_t, end_t, payload, state)
+  def handle_cast({:task_finished, request_id, start_t, end_t, request}, state) do
+    handle_task_finished(request_id, start_t, end_t, request, state)
   end
 
   def handle_cast({:connect, peer}, state) do
-    load_balancer_state = state.server_spec.load_balancer.add_node(peer, state.server_spec, state.load_balancer_state)
+    load_balancer_state =
+      state.server_spec.load_balancer.add_node(peer, state.server_spec, state.load_balancer_state)
+
     {:noreply, %{state | load_balancer_state: load_balancer_state}}
   end
 
@@ -197,60 +199,69 @@ defmodule ServerNode.GenServer do
 
   @doc false
   @spec handle_submit(request, state) :: result
-        when request: {request_id :: term(), payload :: term(), from :: pid(), options :: map()},
+        when request: ServerNode.request(),
              state: state(),
              result: {:noreply, state()}
-  defp handle_submit({request_id, payload, from, _options}, state) when state.current_load < state.server_spec.max_load do
+  defp handle_submit(%{id: request_id} = request, state)
+       when state.current_load < state.server_spec.max_load do
     start_t = DateTime.utc_now()
-    request = %{id: request_id, payload: payload}
     log(request_id, "received")
 
-    next_state = route_and_execute(state, from, request)
+    next_state = route_and_execute(state, request)
 
     statistics_data = %{
       next_state.statistics_data
       | received_requests: [
-          {start_t, request_id, payload} | next_state.statistics_data.received_requests
+          {start_t, request} | next_state.statistics_data.received_requests
         ],
         work_log: [
           {:received, start_t, request_id, next_state.current_load}
           | next_state.statistics_data.work_log
         ]
     }
+
     {:noreply, %{next_state | statistics_data: statistics_data}}
   end
 
-  defp handle_submit({request_id, payload, from, _options}, state) do
+  defp handle_submit(%{id: request_id} = request, state) do
     log(request_id, "queued")
+
     new_state = %{
       state
-      | request_queue: [{request_id, payload, from} | state.request_queue]
+      | request_queue: [request | state.request_queue]
     }
+
     {:noreply, new_state}
   end
 
   @doc false
-  @spec handle_task_finished(request_id, start_t, end_t, payload, state) :: result
+  @spec handle_task_finished(request_id, start_t, end_t, request, state) :: result
         when request_id: term(),
              start_t: DateTime.t(),
              end_t: DateTime.t(),
-             payload: term(),
+             request: ServerNode.request(),
              state: state(),
              result: {:noreply, state()}
-  defp handle_task_finished(request_id, start_t, end_t, payload, state) do
+  defp handle_task_finished(request_id, start_t, end_t, request, state) do
     statistics_data = %{
       state.statistics_data
       | executed_requests: [
-          {start_t, end_t, request_id, payload} | state.statistics_data.executed_requests
+          {start_t, end_t, request} | state.statistics_data.executed_requests
         ],
         work_log: [
           {:finished, end_t, request_id, max(state.current_load - 1, 0)}
           | state.statistics_data.work_log
         ]
     }
+
     log(request_id, "finished")
 
-    new_state = start_queued_requests(%{state | current_load: max(state.current_load - 1, 0), statistics_data: statistics_data})
+    new_state =
+      start_queued_requests(%{
+        state
+        | current_load: max(state.current_load - 1, 0),
+          statistics_data: statistics_data
+      })
 
     {:noreply, new_state}
   end
@@ -258,41 +269,50 @@ defmodule ServerNode.GenServer do
   @doc false
   @spec start_queued_requests(state) :: state
         when state: state()
-  defp start_queued_requests(state) when state.current_load < state.server_spec.max_load and state.request_queue != [] do
-    {request_id, payload, from} = List.last!(state.request_queue)
+  defp start_queued_requests(state)
+       when state.current_load < state.server_spec.max_load and state.request_queue != [] do
+    request = List.last!(state.request_queue)
+    request_id = request.id
     log(request_id, "dequeued")
-    new_state = route_and_execute(state, from, %{id: request_id, payload: payload})
-    start_queued_requests(%{new_state | request_queue: List.delete(state.request_queue, {request_id, payload, from})})
+    new_state = route_and_execute(state, request)
+    start_queued_requests(%{new_state | request_queue: List.delete(state.request_queue, request)})
   end
 
   defp start_queued_requests(state) do
     state
   end
 
-  @spec route_and_execute(state, from, request) :: state
+  @spec route_and_execute(state, request) :: state
         when state: state(),
-             from: pid(),
-             request: %{id: term(), payload: term()}
-  defp route_and_execute(state, from, request) do
+             request: ServerNode.request()
+  defp route_and_execute(state, request) do
     load_balancer = state.server_spec.load_balancer
-    nodes = case state.server_spec.load_balancer_mode do
-      :classic -> ServerNode.peers()
-      :distributed -> [node() | ServerNode.peers()]
-    end
-    server_args = Map.merge(state, request)
-    {target, next_lb_state} = load_balancer.select_node(nodes, state.load_balancer_state, server_args)
 
-    new_state = execute_or_pass_task(target, state, from, request)
+    nodes =
+      case state.server_spec.load_balancer_mode do
+        :classic -> ServerNode.peers()
+        :distributed -> [node() | ServerNode.peers()]
+      end
+
+    server_args = Map.merge(state, request)
+
+    {target, next_lb_state} =
+      load_balancer.select_node(nodes, state.load_balancer_state, server_args)
+
+    new_state = execute_or_pass_task(target, state, request)
     %{new_state | load_balancer_state: next_lb_state}
   end
 
-  @spec execute_or_pass_task(target, state, from, payload) :: result
+  @spec execute_or_pass_task(target, state, request) :: result
         when target: node(),
              state: state(),
-             from: pid(),
-             payload: term(),
+             request: ServerNode.request(),
              result: state()
-  defp execute_or_pass_task(target, state, from, %{id: request_id, payload: payload})
+  defp execute_or_pass_task(
+         target,
+         state,
+         %{id: request_id, payload: payload, metadata: %{from: from}} = request
+       )
        when state.current_load < state.server_spec.max_load and target == node() do
     start_t = DateTime.utc_now()
 
@@ -300,7 +320,7 @@ defmodule ServerNode.GenServer do
       log(request_id, "execution started")
       result = state.server_spec.task.execute(payload)
       GenServer.cast(from, {:task_result, request_id, result})
-      GenServer.cast(ServerNode, {:task_finished, request_id, start_t, DateTime.utc_now(), payload})
+      GenServer.cast(ServerNode, {:task_finished, request_id, start_t, DateTime.utc_now(), request})
     end)
 
     %{
@@ -316,20 +336,39 @@ defmodule ServerNode.GenServer do
     }
   end
 
-  defp execute_or_pass_task(target, state, from, %{id: request_id, payload: payload}) do
+  defp execute_or_pass_task(target, state, %{id: request_id, payload: payload, metadata: metadata}) do
     passed_t = DateTime.utc_now()
-    log(request_id, "passed to #{inspect(format_node_name(target))} form #{inspect(format_node_name(node()))}")
 
-    ServerNode.remote_submit(payload, target, %{
-      id: request_id,
-      task: state.server_spec.task,
-      from: from
-    })
+    forwarded_metadata =
+      metadata
+      |> Map.put(:task, state.server_spec.task)
+      |> Map.update(:hop_count, 1, &(&1 + 1))
+      |> Map.put(:node, target)
 
-    %{state | statistics_data: %{state.statistics_data |
-      passed_requests: [{passed_t, request_id, payload} | state.statistics_data.passed_requests],
-      work_log: [{:passed, passed_t, request_id, state.current_load} | state.statistics_data.work_log]
-    }}
+    log(
+      request_id,
+      "passed to #{inspect(format_node_name(target))} form #{inspect(format_node_name(node()))}"
+    )
+
+    ServerNode.submit(
+      request_id,
+      payload,
+      forwarded_metadata
+    )
+
+    %{
+      state
+      | statistics_data: %{
+          state.statistics_data
+          | passed_requests: [
+              {passed_t, %{id: request_id, payload: payload, metadata: forwarded_metadata}}
+              | state.statistics_data.passed_requests
+            ],
+            work_log: [
+              {:passed, passed_t, request_id, state.current_load} | state.statistics_data.work_log
+            ]
+        }
+    }
   end
 
   defp log(request_id, message) do

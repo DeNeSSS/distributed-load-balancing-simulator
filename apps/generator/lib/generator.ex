@@ -2,8 +2,8 @@ defmodule Generator do
   @moduledoc """
   Generates request data for local and distributed load tests.
   """
-
   use GenServer
+  require Logger
 
   @type request :: term()
   @type node_select_fun :: ([node()], term() -> {node(), term()} | node())
@@ -12,7 +12,8 @@ defmodule Generator do
           nodes: [node()],
           node_select_fun: node_select_fun(),
           node_select_state: term(),
-          request_generator: request_generator_fun()
+          request_generator: request_generator_fun(),
+          requests: %{(request_id :: term()) => ServerNode.request()}
         }
 
   ### -------------------------------------------
@@ -144,6 +145,10 @@ defmodule Generator do
     GenServer.call(__MODULE__, {:set_request_generator, fun})
   end
 
+  def get_requests do
+    GenServer.call(__MODULE__, :get_requests)
+  end
+
   ### -------------------------------------------
   ### GenServer callbacks
   ### -------------------------------------------
@@ -171,7 +176,8 @@ defmodule Generator do
        nodes: nodes,
        node_select_fun: node_select_fun,
        node_select_state: node_select_state,
-       request_generator: request_generator
+       request_generator: request_generator,
+       requests: %{}
      }}
   end
 
@@ -239,17 +245,32 @@ defmodule Generator do
   def handle_call({:set_request_generator, fun}, _from, state),
     do: {:reply, :ok, %{state | request_generator: fun}}
 
+  def handle_call(:get_requests, _from, state),
+    do: {:reply, state.requests, state}
+
   @doc """
   Handles asynchronous task results sent back by worker nodes.
   """
   @impl true
   @spec handle_cast(message, current_state) :: result
-        when message: {:task_result, term(), term()} | term(),
+        when message: {:task_result, ServerNode.request, term()} | term(),
              current_state: state(),
              result: {:noreply, state()}
-  def handle_cast({:task_result, request_id, result}, state) do
-    IO.puts("[Generator] Received task result #{inspect(request_id)}: #{inspect(result)}")
-    {:noreply, state}
+  def handle_cast({:task_result, {request_id, _payload, metadata}, result}, state) do
+    Logger.info("[Generator] Received task result #{inspect(request_id)}: #{inspect(result)}")
+
+    new_requests =
+      Map.update(
+        state.requests,
+        request_id,
+        %{id: request_id, payload: nil, metadata: %{end_time: DateTime.utc_now()}},
+        fn request ->
+          update_in(request, [:metadata],
+            fn _ -> Map.merge(metadata, %{result: result, end_time: DateTime.utc_now()}) end)
+        end
+      )
+
+    {:noreply, %{state | requests: new_requests}}
   end
 
   def handle_cast(_other, state) do
@@ -286,11 +307,39 @@ defmodule Generator do
         {target_node, updated_select_state} =
           select_target_node(state.node_select_fun, state.nodes, acc_select_state)
 
-        ServerNode.remote_submit(payload, target_node, %{from: self(), id: "request-#{index}"})
+        request_id = "request-#{index}"
+
+        ServerNode.submit(request_id, payload, %{
+          from: self(),
+          hop_count: 0,
+          start_time: DateTime.utc_now(),
+          node: target_node
+        })
+
         updated_select_state
       end)
 
-    {requests, %{state | node_select_state: next_select_state}}
+    new_requests =
+      requests
+      |> Enum.with_index(1)
+      |> Enum.map(fn {payload, index} ->
+        request_id = "request-#{index}"
+
+        {request_id,
+         %{
+           id: request_id,
+           payload: payload,
+           metadata: %{from: self(), hop_count: 0, start_time: DateTime.utc_now()}
+         }}
+      end)
+      |> Enum.into(%{})
+
+    {requests,
+     %{
+       state
+       | node_select_state: next_select_state,
+         requests: Map.merge(state.requests, new_requests)
+     }}
   end
 
   defp connect_nodes(nodes) do

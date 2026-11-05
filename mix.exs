@@ -5,6 +5,7 @@ defmodule Distlb.MixProject do
     [
       apps_path: "apps",
       version: "0.1.0",
+      consolidate_protocols: Mix.env() != :dev,
       start_permanent: Mix.env() == :prod,
       extra_applications: extra_applications(Mix.env()),
       deps: deps()
