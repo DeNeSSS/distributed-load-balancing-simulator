@@ -13,10 +13,11 @@ defmodule LoadBalancer.MinResponseTime do
   @doc "Selects the node with the least number of tasks."
   @impl LoadBalancer
   def select_node(nodes, _state, _params) do
-    {node, _taskCount} =
-      Enum.reduce(nodes,
+    {selected_node, _task_count} =
+      Enum.reduce(
+        nodes,
         {List.first(nodes), get_min_response_time(List.first(nodes))},
-        fn node,{acc_node, acc_state} ->
+        fn node, {acc_node, acc_state} ->
           node_task_count = get_min_response_time(node)
 
           if node_task_count < acc_state do
@@ -24,8 +25,10 @@ defmodule LoadBalancer.MinResponseTime do
           else
             {acc_node, acc_state}
           end
-        end)
-    node
+        end
+      )
+
+    {selected_node, :no_state}
   end
 
   defp get_min_response_time(node) do

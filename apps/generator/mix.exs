@@ -24,7 +24,7 @@ defmodule Generator.MixProject do
 
   def deps do
     [
-      {:server_node, in_umbrella: true},
+      {:server_node, in_umbrella: true, runtime: false},
       {:exsync, "~> 0.4", only: :dev},
       {:ex_doc, "~> 0.34", only: :dev, runtime: false}
     ]

@@ -18,11 +18,7 @@ defmodule ServerNode.GenServer do
           statistics_data: statistics_data()
         }
 
-  # @type runtime_state :: %{
-  #         request_queue: [ServerNode.request()],
-  #         current_load: non_neg_integer(),
-  #         load_balancer_state: ServerNode.load_balancer_state()
-  #       }
+  @last_x_response_count 500
 
   @type server_spec :: %{
           task: ServerNode.task(),
@@ -35,6 +31,8 @@ defmodule ServerNode.GenServer do
           received_requests: [{DateTime.t(), ServerNode.request()}],
           executed_requests: [{DateTime.t(), DateTime.t(), ServerNode.request()}],
           passed_requests: [{DateTime.t(), ServerNode.request()}],
+          avg_response_time: float(),
+          last_x_response_time: float(),
           work_log: [
             {action :: :received | :executed | :passed | :finished, DateTime.t(), term(),
              non_neg_integer()}
@@ -76,6 +74,8 @@ defmodule ServerNode.GenServer do
            received_requests: [],
            executed_requests: [],
            passed_requests: [],
+           avg_response_time: 0.0,
+           last_x_response_time: 0.0,
            work_log: []
          }
        }}
@@ -157,8 +157,19 @@ defmodule ServerNode.GenServer do
     {:reply, Map.drop(state, [:server_spec, :load_balancer_state]), state}
   end
 
+  def handle_call({:steal_task}, _from, state) do
+    case List.pop_at(state.request_queue, -1) do
+      nil ->
+        {:reply, {:error, :no_tasks_to_steal}, state}
+
+      {stolen_task, remaining_queue} ->
+        new_state = %{state | request_queue: remaining_queue}
+        {:reply, {:ok, stolen_task}, new_state}
+    end
+  end
+
   def handle_call(request, _from, state) do
-    Logger.warning("Unhandled call request: #{inspect(request)}")
+    Logger.warning("Unexpected call message: #{inspect(request)}")
     {:reply, {:error, :unhandled_request}, state}
   end
 
@@ -189,8 +200,20 @@ defmodule ServerNode.GenServer do
   end
 
   def handle_cast(request, state) do
-    Logger.warning("Unhandled cast request: #{inspect(request)}")
+    Logger.warning("Unexpected cast message: #{inspect(request)}")
     {:noreply, state}
+  end
+
+  @impl true
+  def handle_info(message, state) do
+    Logger.warning("Unexpected info message: #{inspect(message)}")
+    {:noreply, state}
+  end
+
+  @impl true
+  def terminate(reason, state) do
+    ServerNode.Measurement.write(__MODULE__, reason, state)
+    :ok
   end
 
   ### -------------------------------------------
@@ -207,12 +230,20 @@ defmodule ServerNode.GenServer do
     start_t = DateTime.utc_now()
     log(request_id, "received")
 
-    next_state = route_and_execute(state, request)
+    received_request =
+      add_history(request, %{
+        event: :received,
+        node: node(),
+        timestamp: start_t,
+        current_load: state.current_load
+      })
+
+    next_state = route_and_execute(state, received_request)
 
     statistics_data = %{
       next_state.statistics_data
       | received_requests: [
-          {start_t, request} | next_state.statistics_data.received_requests
+          {start_t, received_request} | next_state.statistics_data.received_requests
         ],
         work_log: [
           {:received, start_t, request_id, next_state.current_load}
@@ -226,9 +257,17 @@ defmodule ServerNode.GenServer do
   defp handle_submit(%{id: request_id} = request, state) do
     log(request_id, "queued")
 
+    queued_request =
+      add_history(request, %{
+        event: :queued,
+        node: node(),
+        timestamp: DateTime.utc_now(),
+        queue_length: length(state.request_queue) + 1
+      })
+
     new_state = %{
       state
-      | request_queue: [request | state.request_queue]
+      | request_queue: [queued_request | state.request_queue]
     }
 
     {:noreply, new_state}
@@ -243,11 +282,17 @@ defmodule ServerNode.GenServer do
              state: state(),
              result: {:noreply, state()}
   defp handle_task_finished(request_id, start_t, end_t, request, state) do
+    response_time = response_time(request, end_t)
+    all_response_times = [response_time | response_times(state.statistics_data)]
+
     statistics_data = %{
       state.statistics_data
       | executed_requests: [
           {start_t, end_t, request} | state.statistics_data.executed_requests
         ],
+        avg_response_time: calculate_average_response_time(all_response_times),
+        last_x_response_time:
+          calculate_average_response_time(Enum.take(all_response_times, @last_x_response_count)),
         work_log: [
           {:finished, end_t, request_id, max(state.current_load - 1, 0)}
           | state.statistics_data.work_log
@@ -274,7 +319,24 @@ defmodule ServerNode.GenServer do
     request = List.last!(state.request_queue)
     request_id = request.id
     log(request_id, "dequeued")
-    new_state = route_and_execute(state, request)
+
+    dequeued_request =
+      add_history(request, %{
+        event: :dequeued,
+        node: node(),
+        timestamp: DateTime.utc_now(),
+        queue_length: length(state.request_queue) - 1
+      })
+
+    received_request =
+      add_history(dequeued_request, %{
+        event: :received,
+        node: node(),
+        timestamp: DateTime.utc_now(),
+        current_load: state.current_load
+      })
+
+    new_state = route_and_execute(state, received_request)
     start_queued_requests(%{new_state | request_queue: List.delete(state.request_queue, request)})
   end
 
@@ -288,19 +350,32 @@ defmodule ServerNode.GenServer do
   defp route_and_execute(state, request) do
     load_balancer = state.server_spec.load_balancer
 
-    nodes =
-      case state.server_spec.load_balancer_mode do
-        :classic -> ServerNode.peers()
-        :distributed -> [node() | ServerNode.peers()]
-      end
-
     server_args = Map.merge(state, request)
 
-    {target, next_lb_state} =
-      load_balancer.select_node(nodes, state.load_balancer_state, server_args)
-
-    new_state = execute_or_pass_task(target, state, request)
+    {new_state, next_lb_state} =
+      case load_balancer.select_node(ServerNode.peers(), state.load_balancer_state, server_args) do
+        {target, new_lb_state} when is_atom(target) ->
+          {execute_or_pass_task(target, state, request), new_lb_state}
+        {steal_targets, new_lb_state} ->
+          temp_state = execute_or_pass_task(node(), state, request)
+          {steal_and_execute(temp_state, request, steal_targets), new_lb_state}
+      end
     %{new_state | load_balancer_state: next_lb_state}
+  end
+
+  defp steal_and_execute(state, request, steal_targets) do
+    Enum.reduce(steal_targets, state,
+      fn target, temp_state ->
+        case ServerNode.steal_task(target) do
+          {:ok, stolen_request} ->
+            log(request.id, "stolen from #{inspect(format_node_name(target))}")
+            execute_or_pass_task(node(), temp_state, stolen_request)
+          {:error, :no_tasks_to_steal} ->
+            log(request.id, "no tasks to steal from #{inspect(format_node_name(target))}")
+            temp_state
+        end
+      end
+    )
   end
 
   @spec execute_or_pass_task(target, state, request) :: result
@@ -316,11 +391,28 @@ defmodule ServerNode.GenServer do
        when state.current_load < state.server_spec.max_load and target == node() do
     start_t = DateTime.utc_now()
 
+    executing_request =
+      add_history(request, %{
+        event: :executing,
+        node: node(),
+        timestamp: start_t,
+        current_load: state.current_load + 1
+      })
+
     Task.start(fn ->
       log(request_id, "execution started")
       result = state.server_spec.task.execute(payload)
-      GenServer.cast(from, {:task_result, request_id, result})
-      GenServer.cast(ServerNode, {:task_finished, request_id, start_t, DateTime.utc_now(), request})
+      end_t = DateTime.utc_now()
+
+      finished_request =
+        add_history(executing_request, %{
+          event: :finished,
+          node: node(),
+          timestamp: end_t
+        })
+
+      GenServer.cast(from, {:task_result, finished_request, result})
+      GenServer.cast(ServerNode, {:task_finished, request_id, start_t, end_t, finished_request})
     end)
 
     %{
@@ -339,8 +431,19 @@ defmodule ServerNode.GenServer do
   defp execute_or_pass_task(target, state, %{id: request_id, payload: payload, metadata: metadata}) do
     passed_t = DateTime.utc_now()
 
+    forwarded_request =
+      add_history(
+        %{id: request_id, payload: payload, metadata: metadata},
+        %{
+          event: :delegated,
+          node: node(),
+          target: target,
+          timestamp: passed_t
+        }
+      )
+
     forwarded_metadata =
-      metadata
+      forwarded_request.metadata
       |> Map.put(:task, state.server_spec.task)
       |> Map.update(:hop_count, 1, &(&1 + 1))
       |> Map.put(:node, target)
@@ -373,6 +476,30 @@ defmodule ServerNode.GenServer do
 
   defp log(request_id, message) do
     Logger.info("[request_id=#{inspect(request_id)}] [message=\"#{message}\"]")
+  end
+
+  defp response_times(statistics_data) do
+    Enum.map(statistics_data.executed_requests, fn {_start_t, previous_end_t, previous_request} ->
+      response_time(previous_request, previous_end_t)
+    end)
+  end
+
+  defp response_time(%{metadata: %{history: history}}, end_t) do
+    case Enum.find(history, fn %{event: event} -> event == :received end) do
+      %{timestamp: received_t} -> DateTime.diff(end_t, received_t, :microsecond) / 1_000
+      nil -> 0.0
+    end
+  end
+
+  defp calculate_average_response_time([]), do: 0.0
+
+  defp calculate_average_response_time(response_times) do
+    Enum.sum(response_times) / length(response_times)
+  end
+
+  defp add_history(%{metadata: metadata} = request, entry) do
+    history = Map.get(metadata, :history, [])
+    %{request | metadata: Map.put(metadata, :history, history ++ [entry])}
   end
 
   @doc false

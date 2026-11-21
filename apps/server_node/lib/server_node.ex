@@ -7,6 +7,12 @@ defmodule ServerNode do
 
   @type task :: module()
   @type request :: %{id: term(), payload: term(), metadata: map()}
+  @type history_entry :: %{
+          optional(atom()) => term(),
+          event: atom(),
+          node: node(),
+          timestamp: DateTime.t()
+        }
   @type start_options :: keyword()
   @type load_balancer_state :: map()
   @type submit_metadata :: %{optional(atom()) => term()}
@@ -109,9 +115,20 @@ defmodule ServerNode do
         metadata
         |> Map.put_new(:from, self())
         |> Map.put_new(:hop_count, 0)
+        |> Map.put_new(:history, [
+          %{
+            event: :submitted,
+            node: target_node,
+            timestamp: DateTime.utc_now()
+          }
+        ])
     }
 
     GenServer.cast({__MODULE__, target_node}, {:submit, request})
+  end
+
+  def steal_task(node) do
+    GenServer.call({__MODULE__, node}, {:steal_task})
   end
 
   @doc """
@@ -138,6 +155,10 @@ defmodule ServerNode do
 
   @doc """
   Returns the request timing statistics collected by the server node.
+
+  `avg_response_time` and `last_x_response_time` are measured in milliseconds.
+  The latter is averaged over the most recent `@last_x_response_count` completed
+  requests in `ServerNode.GenServer`.
   """
   @spec get_statistics_data() :: result
         when result: ServerNode.GenServer.statistics_data()

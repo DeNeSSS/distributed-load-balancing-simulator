@@ -43,16 +43,35 @@ defmodule Generator do
   @doc """
   Generates `count` requests spread across `interval_ms` milliseconds with slight random jitter.
   """
-  @spec generate_traffic_interval(nodes, count, interval_ms) :: result
-        when nodes: [node()],
-             count: non_neg_integer(),
+  @spec generate_traffic_interval(count, interval_ms) :: result
+        when count: non_neg_integer(),
              interval_ms: non_neg_integer(),
              result: [request()]
-  def generate_traffic_interval(_nodes, 0, _interval_ms), do: []
+  def generate_traffic_interval(0, _interval_ms), do: []
 
-  def generate_traffic_interval(nodes, count, interval_ms) do
-    :ok = set_nodes(nodes)
+  def generate_traffic_interval(count, interval_ms) do
     GenServer.call(__MODULE__, {:generate_traffic_interval, count, interval_ms})
+  end
+
+  @doc """
+  Generates `count` requests at approximately `tps` transactions per second.
+
+  The request count and rate determine the total dispatch interval. Individual
+  requests are distributed across that interval with slight random jitter.
+  """
+  @spec generate_traffic_tps(count, tps) :: result
+        when count: non_neg_integer(),
+             tps: pos_integer() | float(),
+             result: [request()]
+  def generate_traffic_tps(0, _tps), do: []
+
+  def generate_traffic_tps(count, tps) when is_number(tps) and tps > 0 do
+    interval_ms = round(count * 1000 / tps)
+    generate_traffic_interval(count, interval_ms)
+  end
+
+  def generate_traffic_tps(_count, tps) do
+    raise ArgumentError, "tps must be greater than zero, got: #{inspect(tps)}"
   end
 
   ### -------------------------------------------
@@ -169,7 +188,7 @@ defmodule Generator do
     node_select_state = Keyword.get(options, :node_select_state, nil)
 
     request_generator =
-      Keyword.get(options, :request_generator, fn count -> Enum.to_list(1..count) end)
+      Keyword.get(options, :request_generator, fn count -> List.duplicate(0.1, count) end)
 
     {:ok,
      %{
@@ -179,6 +198,13 @@ defmodule Generator do
        request_generator: request_generator,
        requests: %{}
      }}
+  end
+
+  @impl true
+  def terminate(reason, state) do
+    IO.puts("Generator terminating with reason: #{inspect(reason)}")
+    Generator.Measurement.write(__MODULE__, reason, state)
+    :ok
   end
 
   @doc """
@@ -248,16 +274,21 @@ defmodule Generator do
   def handle_call(:get_requests, _from, state),
     do: {:reply, state.requests, state}
 
+  def handle_call(message, _from, state) do
+    Logger.warning("Unexpected call message: #{inspect(message)}")
+    {:reply, {:error, :unexpected_message}, state}
+  end
+
   @doc """
   Handles asynchronous task results sent back by worker nodes.
   """
   @impl true
   @spec handle_cast(message, current_state) :: result
-        when message: {:task_result, ServerNode.request, term()} | term(),
+        when message: {:task_result, ServerNode.request(), term()} | term(),
              current_state: state(),
              result: {:noreply, state()}
-  def handle_cast({:task_result, {request_id, _payload, metadata}, result}, state) do
-    Logger.info("[Generator] Received task result #{inspect(request_id)}: #{inspect(result)}")
+  def handle_cast({:task_result, %{id: request_id, metadata: metadata}, result}, state) do
+    Logger.info("Received task result #{inspect(request_id)}: #{inspect(result)}")
 
     new_requests =
       Map.update(
@@ -265,15 +296,23 @@ defmodule Generator do
         request_id,
         %{id: request_id, payload: nil, metadata: %{end_time: DateTime.utc_now()}},
         fn request ->
-          update_in(request, [:metadata],
-            fn _ -> Map.merge(metadata, %{result: result, end_time: DateTime.utc_now()}) end)
+          update_in(request, [:metadata], fn _ ->
+            Map.merge(metadata, %{result: result, end_time: DateTime.utc_now()})
+          end)
         end
       )
 
     {:noreply, %{state | requests: new_requests}}
   end
 
-  def handle_cast(_other, state) do
+  def handle_cast(message, state) do
+    Logger.warning("Unexpected cast message: #{inspect(message)}")
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_info(message, state) do
+    Logger.warning("Unexpected info message: #{inspect(message)}")
     {:noreply, state}
   end
 
@@ -315,6 +354,8 @@ defmodule Generator do
           start_time: DateTime.utc_now(),
           node: target_node
         })
+
+        Logger.info("Dispatched request #{request_id} to node #{inspect(target_node)}")
 
         updated_select_state
       end)

@@ -81,6 +81,45 @@ módosult modulokat az adott futó node-ba. Több node esetén minden node-ot a
 saját termináljában kell `./start.sh`-tal indítani, így mindegyik külön figyeli
 a fájlokat.
 
+A `Generator` és a `ServerNode` leálláskor JSON Lines formátumú mérési fájlt ír a
+`measurements/` könyvtárba. Az egy leállításhoz tartozó fájlok ugyanabba, az UTC
+időpont másodpercére pontosított nevű almappába kerülnek. A fájl neve a node
+`@` előtti nevéből áll, így Pythonban közvetlenül feldolgozható:
+
+```python
+import json
+
+with open("measurements/20261105T141442Z/worker1.json") as file:
+    measurement = json.loads(file.readline())
+```
+
+Az alapértelmezett könyvtár a `DISTLB_MEASUREMENT_DIR` környezeti változóval
+felülírható.
+
+### Interaktív mérési dashboard
+
+A mérési fájlokból interaktív HTML dashboard készíthető. A script a megadott
+könyvtár teljes alkönyvtár-fáját rekurzívan bejárja, így a mérések több
+almappába rendezhetők. A `generator` rekordból számolja a válaszidőket, a
+worker rekordokból pedig a szerver-kihasználtságot:
+
+```sh
+python3 -m pip install -r requirements.txt
+python3 scripts/plot_measurements.py measurements -o measurements.html
+```
+
+Alapértelmezésben a timeout-határ 5000 ms. Ez és az egy futáshoz tartozó
+fájlok időablaka felülírható:
+
+```sh
+python3 scripts/plot_measurements.py measurements \
+  --timeout-ms 1200 --group-window 10 -o measurements.html
+```
+
+A második mutató a válaszidő és a `hop_count` szorzatának összege, vagyis a
+hop-súlyozott teljes utazási idő. A létrejött `measurements.html` böngészőben
+interaktívan nagyítható és hover-információkat tartalmaz.
+
 Ez fejlesztői újratöltés, nem teljes alkalmazás-újraindítás: az új kód csak az
 új hívásokra érvényes, a már futó folyamatok állapota megmarad. Supervisor,
 alkalmazásindítási vagy konfigurációs változás után indítsd újra az érintett

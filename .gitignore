@@ -22,3 +22,5 @@ erl_crash.dump
 .elixir_ls
 .vscode
 log/*
+.venv
+measurements/*

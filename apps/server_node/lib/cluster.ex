@@ -4,6 +4,7 @@ defmodule ServerNode.Cluster do
   """
 
   use GenServer
+  require Logger
 
   @type state :: MapSet.t(node())
 
@@ -119,5 +120,22 @@ defmodule ServerNode.Cluster do
       |> Enum.filter(&(&1 in active_nodes))
 
     {:reply, connected_list, MapSet.new(connected_list)}
+  end
+
+  def handle_call(message, _from, state) do
+    Logger.warning("Unexpected call to Cluster, message: #{inspect(message)}")
+    {:reply, {:error, :unexpected_message}, state}
+  end
+
+  @impl true
+  def handle_cast(message, state) do
+    Logger.warning("Unexpected cast to Cluster, message: #{inspect(message)}")
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_info(message, state) do
+    Logger.warning("Unexpected info to Cluster, message: #{inspect(message)}")
+    {:noreply, state}
   end
 end

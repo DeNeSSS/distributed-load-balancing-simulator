@@ -8,19 +8,23 @@ defmodule LoadBalancer.LeastTask do
     "least task"
   end
 
-    @doc "Selects the node with the least number of tasks."
+  @doc "Selects the node with the least number of tasks."
   @impl LoadBalancer
   def select_node(nodes, _state, _params) do
-    {node, _taskCount} = Enum.reduce(nodes, {List.first(nodes), get_task_count(List.first(nodes))},
-      fn node, {acc_node, acc_state} ->
+    {selected_node, _task_count} =
+      Enum.reduce(nodes, {List.first(nodes), get_task_count(List.first(nodes))}, fn node,
+                                                                                    {acc_node,
+                                                                                     acc_state} ->
         node_task_count = get_task_count(node)
+
         if node_task_count < acc_state do
           {node, node_task_count}
         else
           {acc_node, acc_state}
         end
-    end)
-    node
+      end)
+
+    {selected_node, :no_state}
   end
 
   defp get_task_count(node) do
