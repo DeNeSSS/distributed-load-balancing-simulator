@@ -6,38 +6,25 @@ defmodule LoadBalancer.DynamicPollPull do
   use LoadBalancer
   alias LoadBalancer.Util
 
-  @min_queue_size 10
-  @route_by :queue # :queue, :avg_response_time, :last_x_response_time
-
   @impl LoadBalancer
   def select_node(nodes, state, _request) do
-    case Util.steal?(state, @min_queue_size) do
+    case Util.steal?(state) do
       false ->
         {node(), :no_state}
 
       true ->
-        count = Util.steal_count(state, @min_queue_size) - 1
-        {steal_tasks(count, state, nodes), :no_state}
+        count = Util.steal_count(state) - 1
+        nodes_with_info =
+          Enum.map(nodes, fn node ->
+            {node, Util.get_node_info(Util.route_by(), node), Util.get_node_info(:queue, node)}
+          end)
+
+        {Util.get_nodes_to_steal(count, state, nodes_with_info), :no_state}
     end
-  end
-
- defp steal_tasks(count, state, nodes) do
-    nodes_with_info =
-      Enum.map(nodes, fn node ->
-        {node, Util.get_node_info(@route_by, node), Util.get_node_info(:queue, node)}
-      end)
-
-    Enum.sort(nodes_with_info, fn {_, info1, _}, {_, info2, _} ->
-      info1 < info2
-    end)
-    |> Enum.filter(fn {_, _, queue_size} -> queue_size >   length(state.request_queue) end)
-    |> Enum.take(count)
-    |> Enum.map(fn {node, _info, _queue_size} -> node end)
   end
 
   @impl LoadBalancer
   def name() do
-    "Dynamic poll pull, route by: #{@route_by}"
+    "Dynamic poll pull, route by: #{Util.route_by()}"
   end
-
 end

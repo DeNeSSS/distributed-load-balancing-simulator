@@ -1,10 +1,6 @@
 defmodule LoadBalancer.PeriodicPollPush do
   @moduledoc "Periodic poll push-based routing across available nodes."
 
-  @max_queue_size 10
-  @route_by :queue # :queue, :avg_response_time, :last_x_response_time
-  @update_interval 1000 # milliseconds
-
   use LoadBalancer
   use GenServer
   alias LoadBalancer.Util
@@ -19,7 +15,7 @@ defmodule LoadBalancer.PeriodicPollPush do
   @impl LoadBalancer
   def select_node(_nodes, state, _request) do
     node =
-      case Util.route?(state, @max_queue_size) do
+      case Util.route?(state) do
         false ->
           node()
 
@@ -32,7 +28,7 @@ defmodule LoadBalancer.PeriodicPollPush do
 
   @impl LoadBalancer
   def name() do
-    "Periodic poll push, route by: #{@route_by}"
+    "Periodic poll push, route by: #{Util.route_by()}"
   end
 
   @impl LoadBalancer
@@ -58,7 +54,7 @@ defmodule LoadBalancer.PeriodicPollPush do
   @impl GenServer
   @spec init(:ok) :: {:ok, %__MODULE__{nodes: %{}}}
   def init(:ok) do
-    Process.send_after(self(), :update_nodes_info, @update_interval)
+    send(self(), :update_nodes_info)
     {:ok, %__MODULE__{}}
   end
 
@@ -70,7 +66,7 @@ defmodule LoadBalancer.PeriodicPollPush do
 
   @impl GenServer
   def handle_cast({:add_node, node}, state) do
-    new_nodes = Map.put(state.nodes, node, Util.get_node_info(@route_by, node))
+    new_nodes = Map.put(state.nodes, node, Util.get_node_info(Util.route_by(), node))
     {:noreply, %{state | nodes: new_nodes}}
   end
 
@@ -86,13 +82,11 @@ defmodule LoadBalancer.PeriodicPollPush do
         state.nodes,
         %{},
         fn {node, _info}, acc ->
-          Map.put(acc, node, Util.get_node_info(@route_by, node))
+          Map.put(acc, node, Util.get_node_info(Util.route_by(), node))
         end
       )
 
-    Process.send_after(self(), :update_nodes_info, @update_interval)
+    Process.send_after(self(), :update_nodes_info, Util.update_interval())
     {:noreply, %{state | nodes: new_nodes}}
   end
-
-
 end
