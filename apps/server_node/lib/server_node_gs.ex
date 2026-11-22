@@ -122,7 +122,7 @@ defmodule ServerNode.GenServer do
   end
 
   def handle_call({:set_load_balancer, load_balancer, load_balancer_state}, _from, state) do
-    with :ok <- validate_load_balancer(load_balancer) do
+    if validate_load_balancer(load_balancer) == :ok
       server_spec = %{
         state.server_spec
         | load_balancer: load_balancer,
@@ -141,7 +141,7 @@ defmodule ServerNode.GenServer do
   end
 
   def handle_call({:set_task, task}, _from, state) do
-    with :ok <- validate_task(task) do
+    if validate_task(task) == :ok do
       new_state = %{state | server_spec: %{state.server_spec | task: task}}
       {:reply, :ok, new_state}
     else

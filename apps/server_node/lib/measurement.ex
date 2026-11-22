@@ -8,9 +8,9 @@ defmodule ServerNode.Measurement do
   @spec write(module(), term(), term()) :: :ok | {:error, term()}
   def write(component, _reason, state) do
     timestamp = DateTime.utc_now()
-    rootDirectory = System.get_env("DISTLB_MEASUREMENT_DIR", @measurement_dir)
+    root_directory = System.get_env("DISTLB_MEASUREMENT_DIR", @measurement_dir)
     subdir = format_timestamp(timestamp)
-    directory = Path.join(rootDirectory, subdir)
+    directory = Path.join(root_directory, subdir)
     node_name = node_name(node())
     filename = "#{node_name}.json"
     path = Path.join(directory, filename)

@@ -1,4 +1,9 @@
 defmodule LoadBalancer.PeriodicPollPull do
+  @moduledoc """
+  This module implements a periodic poll pull strategy for load balancing.
+  It allows for the distribution of requests to different nodes based on their current load and availability.
+  """
+
   use LoadBalancer
   use GenServer
   alias LoadBalancer.Util

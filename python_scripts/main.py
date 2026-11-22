@@ -1,4 +1,5 @@
 import argparse
+import os
 import re
 from pathlib import Path
 from data_loader import load_network_data
@@ -35,9 +36,10 @@ def main():
         "task_history": create_task_history(data["task_history"]),
     }
 
-    output_dir = Path(__file__).resolve().parent.parent / "plots"
-    output_dir.mkdir(parents=True, exist_ok=True)
-    measurement_id = Path(args.dir).resolve().name
+    measurement_dir = Path(args.dir).resolve()
+    measurement_root = Path(
+        os.environ.get("DISTLB_MEASUREMENT_DIR", "measurements")
+    ).resolve()
     parts = {
         "mode": data["sim_info"]["mode"],
         "algorithm": data["sim_info"]["algorithm"],
@@ -45,12 +47,34 @@ def main():
         "tasks": data["sim_info"]["total_requests"],
     }
     safe_algorithm = re.sub(r"[^A-Za-z0-9.-]+", "-", parts["algorithm"]).strip("-") or "unknown"
-    safe_id = re.sub(r"[^A-Za-z0-9.-]+", "-", measurement_id).strip("-") or "measurement"
-    output_file = output_dir / (
-        f"{parts['mode']}_{safe_algorithm}_w{parts['workers']}_t{parts['tasks']}_{safe_id}.html"
+    report_prefix = (
+        f"{parts['mode']}_{safe_algorithm}_w{parts['workers']}_t{parts['tasks']}_"
     )
+    measurement_id = measurement_dir.name
+    if measurement_dir.parent == measurement_root and measurement_id.startswith(report_prefix):
+        measurement_id = measurement_id[len(report_prefix):]
+    safe_id = re.sub(r"[^A-Za-z0-9.-]+", "-", measurement_id).strip("-") or "measurement"
+    report_name = f"{report_prefix}{safe_id}"
+    renamed_measurement_dir = measurement_dir.with_name(report_name)
+    should_rename_measurement_dir = measurement_dir.parent == measurement_root
+    if (
+        should_rename_measurement_dir
+        and renamed_measurement_dir != measurement_dir
+        and renamed_measurement_dir.exists()
+    ):
+        raise FileExistsError(
+            f"Cannot rename measurement directory to {renamed_measurement_dir}: "
+            "the destination already exists"
+        )
+
+    output_dir = Path(__file__).resolve().parent.parent / "plots"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_file = output_dir / f"{report_name}.html"
     print("Riport generálása...")
     generate_full_dashboard(data["sim_info"], plots, output_file)
+    if should_rename_measurement_dir and renamed_measurement_dir != measurement_dir:
+        measurement_dir.rename(renamed_measurement_dir)
+        print(f"Mérési mappa átnevezve: {renamed_measurement_dir}")
     print(f"Kész! A riport elérhető: {output_file}")
 
 if __name__ == "__main__":

@@ -28,7 +28,7 @@ defmodule LoadBalancer.LeastTask do
   end
 
   defp get_task_count(node) do
-    serverState = :rpc.call(node, ServerNode, :get_server_state, [])
-    serverState.current_load + length(serverState.request_queue)
+    server_state = :rpc.call(node, ServerNode, :get_server_state, [])
+    server_state.current_load + length(server_state.request_queue)
   end
 end

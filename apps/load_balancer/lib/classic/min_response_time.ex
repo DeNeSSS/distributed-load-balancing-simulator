@@ -34,24 +34,24 @@ defmodule LoadBalancer.MinResponseTime do
   defp get_min_response_time(node) do
     statistics_data = :rpc.call(node, ServerNode, :get_statistics_data, [])
 
-    lastRequests =
+    last_requests =
       Enum.filter(
         statistics_data.executed_requests,
-        fn {startT, _, _request} ->
-          DateTime.diff(startT, DateTime.utc_now()) < @time_avarage_window
+        fn {start_time, _, _request} ->
+          DateTime.diff(start_time, DateTime.utc_now()) < @time_avarage_window
         end
       )
 
-    case lastRequests do
+    case last_requests do
       [] -> 0
-      _ -> calculate_average_response_time(lastRequests)
+      _ -> calculate_average_response_time(last_requests)
     end
   end
 
-  defp calculate_average_response_time(lastRequests) do
-    lastRequestsTime =
-      Enum.map(lastRequests, fn {startT, endT, _request} -> DateTime.diff(endT, startT) end)
+  defp calculate_average_response_time(last_requests) do
+    last_requests_time =
+      Enum.map(last_requests, fn {start_time, end_time, _request} -> DateTime.diff(end_time, start_time) end)
 
-    Enum.sum(lastRequestsTime) / Enum.count(lastRequestsTime)
+    Enum.sum(last_requests_time) / Enum.count(last_requests_time)
   end
 end

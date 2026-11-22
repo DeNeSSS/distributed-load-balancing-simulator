@@ -27,7 +27,7 @@ defmodule LoadBalancer.Util do
   def route_by do
     env_value =
       System.get_env("ROUTE_BY") ||
-      @@def_route_by
+      @def_route_by
 
     case env_value do
       "queue" -> :queue
@@ -79,18 +79,18 @@ defmodule LoadBalancer.Util do
   end
 
   def get_node_info(:queue, node) do
-    serverState = :rpc.call(node, ServerNode, :get_server_state, [])
-    length(serverState.request_queue)
+    server_state = :rpc.call(node, ServerNode, :get_server_state, [])
+    length(server_state.request_queue)
   end
 
   def get_node_info(:avg_response_time, node) do
-    statisticsData = :rpc.call(node, ServerNode, :get_statistics_data, [])
-    statisticsData.avg_response_time
+    statistics_data = :rpc.call(node, ServerNode, :get_statistics_data, [])
+    statistics_data.avg_response_time
   end
 
   def get_node_info(:last_x_response_time, node) do
-    statisticsData = :rpc.call(node, ServerNode, :get_statistics_data, [])
-    statisticsData.last_x_response_time
+    statistics_data = :rpc.call(node, ServerNode, :get_statistics_data, [])
+    statistics_data.last_x_response_time
   end
 
   def get_node_info(_route_by, _node) do
