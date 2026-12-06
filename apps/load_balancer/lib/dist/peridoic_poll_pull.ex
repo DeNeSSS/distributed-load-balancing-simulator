@@ -5,19 +5,32 @@ defmodule LoadBalancer.PeriodicPollPull do
   """
 
   use LoadBalancer
-  use GenServer
   alias LoadBalancer.Util
-
-  defstruct nodes: %{}
+  alias LoadBalancer.PeriodicPoll
 
   @impl LoadBalancer
-  def select_node(_nodes, state, _request) do
+  def select_node([], lb_state, _params), do: {node(), lb_state}
+
+  def select_node(_nodes, lb_state, %{state: state}) do
     case Util.steal?(state) do
       false ->
-        {node(), :no_state}
+        {node(), lb_state}
 
       true ->
-        {GenServer.call(__MODULE__, {:route, state}), :no_state}
+        route_by = Util.route_by()
+        local_value = Util.local_node_info(route_by, state)
+
+        nodes =
+          __MODULE__
+          |> PeriodicPoll.get_nodes()
+          |> Enum.filter(fn {_node, {value, queue_length}} ->
+            is_number(value) and is_integer(queue_length) and
+              Util.route_to_node?(route_by, local_value, value)
+          end)
+          |> Enum.map(fn {node, {value, queue_length}} -> {node, value, queue_length} end)
+
+        PeriodicPoll.refresh(__MODULE__)
+        {Util.get_nodes_to_steal(Util.steal_count(state) - 1, state, nodes), lb_state}
     end
   end
 
@@ -27,72 +40,21 @@ defmodule LoadBalancer.PeriodicPollPull do
   end
 
   @impl LoadBalancer
-  def init_state(_params) do
-    GenServer.start_link(__MODULE__, :ok, name: __MODULE__)
-    :no_external_state
+  def init_state(_opts) do
+    PeriodicPoll.start_link(
+      name: __MODULE__,
+      route_by: Util.route_by(),
+      include_queue: true
+    )
   end
 
   @impl LoadBalancer
   def add_node(node, _params, _state) do
-    GenServer.cast(__MODULE__, {:add_node, node})
+    PeriodicPoll.add_node(__MODULE__, node)
   end
 
   @impl LoadBalancer
   def remove_node(node, _state) do
-    GenServer.cast(__MODULE__, {:remove_node, node})
-  end
-
-  ### --------------------------
-  ### GenServer callbacks
-  ### --------------------------
-
-  @impl GenServer
-  @spec init(:ok) :: {:ok, %__MODULE__{nodes: %{}}}
-  def init(:ok) do
-    send(self(), :update_nodes_info)
-    {:ok, %__MODULE__{}}
-  end
-
-  @impl GenServer
-  def handle_call({:route, server_state}, _from, state) do
-    count = Util.steal_count(server_state) - 1
-    send(self(), :update_nodes_info)
-
-    formatted_nodes =
-      Enum.map(state.nodes, fn {node, {value, queue_length}} ->
-        {node, value, queue_length}
-      end)
-
-    {:reply, Util.get_nodes_to_steal(count, server_state, formatted_nodes), state}
-  end
-
-  @impl GenServer
-  def handle_cast({:add_node, node}, state) do
-    new_nodes =
-      Map.put(
-        state.nodes,
-        node,
-        {Util.get_node_info(Util.route_by(), node), Util.get_node_info(:queue, node)}
-      )
-
-    {:noreply, %{state | nodes: new_nodes}}
-  end
-
-  def handle_cast({:remove_node, node}, state) do
-    new_nodes = Map.delete(state.nodes, node)
-    {:noreply, %{state | nodes: new_nodes}}
-  end
-
-  @impl GenServer
-  def handle_info(:update_nodes_info, state) do
-    route_by = Util.route_by()
-
-    new_nodes =
-      Enum.reduce(state.nodes, %{}, fn {node, _info}, acc ->
-        Map.put(acc, node, {Util.get_node_info(route_by, node), Util.get_node_info(:queue, node)})
-      end)
-
-    Process.send_after(self(), :update_nodes_info, Util.update_interval())
-    {:noreply, %{state | nodes: new_nodes}}
+    PeriodicPoll.remove_node(__MODULE__, node)
   end
 end

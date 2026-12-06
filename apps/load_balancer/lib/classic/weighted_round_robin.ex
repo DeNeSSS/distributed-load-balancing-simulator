@@ -18,7 +18,7 @@ defmodule LoadBalancer.SmoothWeightedRoundRobin do
   end
 
   @impl LoadBalancer
-  def add_node(node, weight, state) do
+  def add_node(node, %{max_load: weight}, state) do
     new_total_weight = Map.get(state, :total_weight) + weight
     new_weights = Map.put(Map.get(state, :weights), node, %{weight: weight, current_weight: 0})
     %{state | total_weight: new_total_weight, weights: new_weights}
@@ -32,6 +32,8 @@ defmodule LoadBalancer.SmoothWeightedRoundRobin do
   end
 
   @impl LoadBalancer
+  def select_node([], state, _params), do: {node(), state}
+
   def select_node(nodes, state, _params) do
     updated_weights =
       Enum.reduce(nodes, state.weights, fn node, acc ->

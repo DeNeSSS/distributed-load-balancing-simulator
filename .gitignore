@@ -24,4 +24,8 @@ erl_crash.dump
 log/*
 .venv
 measurements/*
+measurements_2/*
+measurements_old/*
 plots/*
+plots_2/*
+plots_old/*

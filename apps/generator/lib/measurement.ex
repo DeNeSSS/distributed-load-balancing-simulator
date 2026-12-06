@@ -10,7 +10,13 @@ defmodule Generator.Measurement do
     timestamp = DateTime.utc_now()
     root_directory = System.get_env("DISTLB_MEASUREMENT_DIR", @measurement_dir)
     subdirectory = format_timestamp(timestamp)
-    directory = Path.join(root_directory, subdirectory)
+
+    directory =
+      case System.get_env("DISTLB_MEASUREMENT_RUN_DIR") do
+        nil -> Path.join(root_directory, subdirectory)
+        run_directory -> run_directory
+      end
+
     filename = "#{node_name(node())}.json"
     path = Path.join(directory, filename)
 

@@ -13,7 +13,11 @@ defmodule ServerNode.Application do
     children = [
       {ServerNode.Cluster, []},
       {Task.Supervisor, name: ServerNode.TaskSupervisor},
-      {ServerNode, load_balancer: load_balancer(), task: task()}
+      {ServerNode,
+       load_balancer: load_balancer(),
+       classic_load_balancer: classic_load_balancer(),
+       task: task(),
+       max_load: max_load()}
     ]
 
     Supervisor.start_link(children,
@@ -37,19 +41,45 @@ defmodule ServerNode.Application do
     case System.get_env("LOAD_BALANCER", "round_robin") do
       "no_load_balance" -> LoadBalancer.NoLoadBalance
       "round_robin" -> LoadBalancer.RoundRobin
-      "weighted_round_robin" -> LoadBalancer.WeightedRoundRobin
+      "weighted_round_robin" -> LoadBalancer.SmoothWeightedRoundRobin
       "ip_hash" -> LoadBalancer.IpHash
-      "least_task" -> LoadBalancer.LeastTask
-      "min_response_time" -> LoadBalancer.MinResponseTime
+      "id_hash" -> LoadBalancer.IdHash
+      "classic_periodic_poll_push" -> LoadBalancer.ClassicPeriodicPollPush
+      "classic_dynamic_poll_push" -> LoadBalancer.ClassicDynamicPollPush
+      "delegator" -> LoadBalancer.Delegator
+      "dynamic_poll_pull" -> LoadBalancer.DynamicPollPull
+      "dynamic_poll_push" -> LoadBalancer.DynamicPollPush
+      "periodic_poll_pull" -> LoadBalancer.PeriodicPollPull
+      "periodic_poll_push" -> LoadBalancer.PeriodicPollPush
       name -> raise "unknown DISTLB_LOAD_BALANCER: #{name}"
+    end
+  end
+
+  defp classic_load_balancer do
+    case System.get_env("CLASSIC_LOAD_BALANCER", "round_robin") do
+      "round_robin" -> LoadBalancer.RoundRobin
+      "weighted_round_robin" -> LoadBalancer.SmoothWeightedRoundRobin
+      "ip_hash" -> LoadBalancer.IpHash
+      "id_hash" -> LoadBalancer.IdHash
+      name -> raise "unknown CLASSIC_LOAD_BALANCER: #{name}"
     end
   end
 
   defp task do
     case System.get_env("TASK", "default") do
-      "default" -> ServerNode.Task.Echo
-      "timer" -> ServerNode.Task.Timer
+      "default" -> Request.Task.Echo
+      "timer" -> Request.Task.Timer
       name -> raise "unknown TASK: #{name}"
+    end
+  end
+
+  defp max_load do
+    case Integer.parse(System.get_env("MAX_LOAD", "1")) do
+      {value, ""} when value > 0 ->
+        value
+
+      _ ->
+        raise "MAX_LOAD must be a positive integer"
     end
   end
 end

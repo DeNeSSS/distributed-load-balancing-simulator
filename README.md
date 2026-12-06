@@ -25,19 +25,6 @@ mix compile
 - `load_balancer`: a node-választási szerződés és a `ConsistentHash` stratégia.
 - `server_node`: klaszterkapcsolatok, dispatch és távoli task-végrehajtás.
 
-### Függőségi irányok
-
-```text
-generator       task
-											 ^
-											 |
-load_balancer ---------+----> server_node
-```
-
-Pontosabban a `server_node` függ a `task` és a `load_balancer` appoktól. A
-`generator` önálló, ezért tesztadatok vagy terhelési kérések előállítására
-használható anélkül, hogy a klaszter futna.
-
 ## Futtatás
 
 ### Egy node indítása
@@ -98,27 +85,37 @@ felülírható.
 
 ### Interaktív mérési dashboard
 
-A mérési fájlokból interaktív HTML dashboard készíthető. A script a megadott
-könyvtár teljes alkönyvtár-fáját rekurzívan bejárja, így a mérések több
-almappába rendezhetők. A `generator` rekordból számolja a válaszidőket, a
-worker rekordokból pedig a szerver-kihasználtságot:
+A mérési fájlokból interaktív HTML dashboard készíthető. A script a kiválasztott
+méréskönyvtár teljes alkönyvtár-fáját bejárja; így a `repeat-*` könyvtárakban
+lévő új mérésszerkezet is feldolgozható. Az áttekintés mellett worker-
+kihasználtságot, worker-elosztást, overheadet, hop countot, válaszidőt és
+worker-aktivitást mutat:
 
 ```sh
-python3 -m pip install -r requirements.txt
-python3 scripts/plot_measurements.py measurements -o measurements.html
+python3 -m pip install -r python_scripts/requirements.txt
+python3 python_scripts/main.py --dir measurements/<datum>/<mod>/<algoritmus>/<meres>/repeat-01 \
+  -o plots/measurement.html
 ```
 
-Alapértelmezésben a timeout-határ 5000 ms. Ez és az egy futáshoz tartozó
-fájlok időablaka felülírható:
+Az egyedi hop count- és válaszidőgrafikon időtengelye az első `received`
+eseménytől indul. A report a `plots/` könyvtárba íródik, a forrás
+méréskönyvtárakat nem nevezi át.
+
+Több mérés összevetéséhez indítsd a külön reportkészítőt. Először kiválaszthatók
+a mérési futások, majd az összehasonlítandó mutatók:
 
 ```sh
-python3 scripts/plot_measurements.py measurements \
-  --timeout-ms 1200 --group-window 10 -o measurements.html
+python3 python_scripts/comparison_report.py
 ```
 
-A második mutató a válaszidő és a `hop_count` szorzatának összege, vagyis a
-hop-súlyozott teljes utazási idő. A létrejött `measurements.html` böngészőben
-interaktívan nagyítható és hover-információkat tartalmaz.
+A válaszidő, hop count, overhead és átlagos worker-kihasználtság másodpercenkénti
+átlagként kerül egymás mellé. A parancssori opciókkal nem interaktívan is
+futtatható, például:
+
+```sh
+python3 python_scripts/comparison_report.py --dir measurements --runs 1,3 \
+  --metrics response_time,hop_count,overhead,utilization -o plots/compare.html
+```
 
 Ez fejlesztői újratöltés, nem teljes alkalmazás-újraindítás: az új kód csak az
 új hívásokra érvényes, a már futó folyamatok állapota megmarad. Supervisor,
@@ -153,12 +150,16 @@ iex --sname worker1 --cookie distlb -S mix
 A teljes, többterminálos hálózat a projekt gyökeréből indítható:
 
 ```sh
-./scripts/classic_load_balancer_start.sh 3 round_robin 20
+./scripts/classic_lb_start.sh -w 3 -l round_robin -r 20 -t 10
 ```
 
-Az első paraméter a `no_load_balance` worker node-ok száma, a második a központi
-node stratégiája (`consistent_hash`, `round_robin` vagy `no_load_balance`), a
-harmadik pedig a generált kérések száma. A script a worker node-okat egy
+Az `-w` a `no_load_balance` worker node-ok számát, az `-l` a központi node
+stratégiáját (`round_robin`, `weighted_round_robin` vagy `ip_hash`), az `-r`
+pedig a generált kérések számát adja meg.
+A forgalom alapértelmezésben azonnal indul; a `-t TPS` ezt a darabszámot a
+megadott TPS-sel ütemezi, a `-d DURATION_SECONDS` pedig a kéréseket a megadott
+időtartam alatt küldi el. Ha mindkét opciót megadod, a TPS érvényesül, és
+figyelmeztetést kapsz. A script a worker node-okat egy
 terminál külön füleiben, a load balancert és a data generatort külön
 terminálablakban indítja, majd a központi node összekapcsolódik az összes
 workerrel.
@@ -174,6 +175,39 @@ A szerepkörök külön is indíthatók:
 A worker és a load balancer a `server_node` applicationt indítja, a data
 generator pedig csak a `generator` applicationt. Az umbrella többi
 applicationje nem indul el automatikusan.
+
+A `dist` könyvtárban lévő elosztott load balancer stratégiákkal külön
+tesztklaszter indítható:
+
+```sh
+./scripts/dist_lb_start.sh -w 3 -l dynamic_poll_pull -r 30 -t 10
+```
+
+A `-l` értéke `dynamic_poll_pull`, `dynamic_poll_push`, `periodic_poll_pull`
+vagy `periodic_poll_push` lehet. A forgalom alapértelmezésben `-r` darab
+kérést küld azonnal; a `-t TPS` ezt a darabszámot a megadott TPS-sel ütemezi,
+a `-d DURATION_SECONDS` pedig a darabszámot a megadott másodperc alatt küldi
+el. Ha a `-t` és a `-d` is szerepel, a TPS az irányadó, és a script figyelmeztet
+az időtartam figyelmen kívül hagyására.
+
+A pull stratégiák steal esetén a distributed pull működését használják. A `-R`
+kapcsoló állítja a worker-választáshoz használt mérőszámot:
+`queue`, `last_x_average` (a legutóbbi kérések válaszidejének átlaga) vagy
+`avg_response_time` (a teljes futás átlaga). A `last_x_response_time` belső
+mérőszámnév, `-R` értékként nem használható. A `run_all_basic_tests.sh` a
+négy polling-alapú distributed stratégiát a három mérőszámmal, a külön
+delegátort pedig mindhárom klasszikus stratégiával futtatja.
+
+A classic standard tesztben a `LoadBalancer.ClassicPeriodicPollPush` is
+szerepel `queue`, `last_x_average` és `avg_response_time` beállítással. Ez a
+stratégia periodikusan frissített mérőszámok alapján választ worker node-ot,
+task stealing nélkül.
+
+A `ServerNode` a load balancer `select_node/3` függvényét felügyelt Taskban
+futtatja, ezért a peer-metrikákra várakozás közben a GenServer más üzeneteket is
+kezelhet. Egy node-on egyszerre egy útvonalválasztás fut; a további kérések
+sorba kerülnek, így a load balancer állapotfrissítései sorrendben maradnak. A
+Task eredményét a `ServerNode` GenServer üzenetben dolgozza fel.
 
 A `generator` app `Generator.generate/1` függvénye kéréseket állít
 elő. Minden kérés tartalmaz egy pozitív azonosítót, routing kulcsot és payloadot:

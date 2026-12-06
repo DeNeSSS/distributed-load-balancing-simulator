@@ -13,9 +13,8 @@ peerre továbbítja azt.
   a dispatch `GenServer`-t.
 
 A task interface a `task` appban, a load-balancer interface pedig a
-`load_balancer` appban található. Ezek külön umbrella appok, de az API-k azért
-maradtak `ServerNode.Task` és `ServerNode.LoadBalancer` név alatt, hogy a task
-és routing implementációk egyértelműen a server node protokolljához tartozzanak.
+`load_balancer` appban található. Ezek külön umbrella appok, a task interface
+`Request.Task`, a routing interface pedig `ServerNode.LoadBalancer` néven érhető el.
 
 ## Indítás
 
@@ -116,7 +115,7 @@ end
 
 ```elixir
 defmodule MyTask do
-  @behaviour ServerNode.Task
+  @behaviour Request.Task
 
   @impl true
   def execute(payload), do: payload

@@ -5,8 +5,20 @@ set -euo pipefail
 cookie="${DISTLB_COOKIE:-distlb}"
 stopper_name="distlb_stopper_$$"
 host_name="$(hostname -s)"
+node_prefix=""
 beam_pids=()
 node_names=()
+
+while getopts "p:h" opt; do
+    case "$opt" in
+        p) node_prefix="$OPTARG" ;;
+        h)
+            printf 'Usage: %s [-p NODE_PREFIX]\n' "$(basename "$0")"
+            exit 0
+            ;;
+        *) exit 64 ;;
+    esac
+done
 
 while read -r pid args; do
     [[ -n "$pid" ]] || continue
@@ -28,6 +40,9 @@ while read -r pid args; do
     done
 
     [[ -n "$node_name" ]] || continue
+    if [[ -n "$node_prefix" && "$node_name" != "$node_prefix"* ]]; then
+        continue
+    fi
     beam_pids+=("$pid")
 
     if [[ "$long_name" == "true" ]]; then

@@ -8,18 +8,22 @@ load_balancer="round_robin"
 eval_expression=""
 application="server_node"
 task="timer"
+max_load="1"
+classic_load_balancer="${CLASSIC_LOAD_BALANCER:-round_robin}"
+route_by="${ROUTE_BY:-queue}"
 
 usage() {
-    printf 'Usage: %s -n NODE_NAME [-l LOAD_BALANCER] [-t TASK] [-e EVAL] [-a APPLICATION]\n' "$(basename "$0")" >&2
+    printf 'Usage: %s -n NODE_NAME [-l LOAD_BALANCER] [-t TASK] [-m MAX_LOAD] [-e EVAL] [-a APPLICATION]\n' "$(basename "$0")" >&2
     printf 'Example: %s -n worker1 -l no_load_balance -a server_node\n' "$(basename "$0")" >&2
     exit 64
 }
 
-while getopts "n:l:e:a:h" opt; do
+while getopts "n:l:t:m:e:a:h" opt; do
     case "$opt" in
         n) node_name="$OPTARG" ;;
         l) load_balancer="$OPTARG" ;;
         t) task="$OPTARG" ;;
+        m) max_load="$OPTARG" ;;
         e) eval_expression="$OPTARG" ;;
         a) application="$OPTARG" ;;
         h|*) usage ;;
@@ -28,6 +32,11 @@ done
 
 if [[ -z "$node_name" ]]; then
     printf 'Error: -n NODE_NAME is required\n' >&2
+    usage
+fi
+
+if ! [[ "$max_load" =~ ^[1-9][0-9]*$ ]]; then
+    printf 'Error: -m MAX_LOAD must be a positive integer\n' >&2
     usage
 fi
 
@@ -54,4 +63,5 @@ fi
 iex_args=(--sname "$node_name" --cookie "$cookie" --dot-iex "$eval_file" -S mix run --no-start)
 
 cd "$project_root"
-exec env MIX_ENV="$mix_env" LOAD_BALANCER="$load_balancer" TASK="$task" iex "${iex_args[@]}"
+exec env MIX_ENV="$mix_env" LOAD_BALANCER="$load_balancer" TASK="$task" MAX_LOAD="$max_load" \
+    CLASSIC_LOAD_BALANCER="$classic_load_balancer" ROUTE_BY="$route_by" iex "${iex_args[@]}"

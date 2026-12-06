@@ -7,24 +7,34 @@ defmodule LoadBalancer.DynamicPollPull do
   alias LoadBalancer.Util
 
   @impl LoadBalancer
-  def select_node(nodes, state, _request) do
+  def select_node([], lb_state, _params), do: {node(), lb_state}
+
+  def select_node(nodes, lb_state, %{state: state}) do
     case Util.steal?(state) do
       false ->
-        {node(), :no_state}
+        {node(), lb_state}
 
       true ->
         count = Util.steal_count(state) - 1
+        route_by = Util.route_by()
+        local_value = Util.local_node_info(route_by, state)
+
+        route_info = Map.new(Util.parallel_get_all_node_info(route_by, nodes))
+        queue_info = Map.new(Util.parallel_get_all_node_info(:queue, nodes))
+
         nodes_with_info =
-          Enum.map(nodes, fn node ->
-            {node, Util.get_node_info(Util.route_by(), node), Util.get_node_info(:queue, node)}
+          Enum.map(nodes, fn remote_node ->
+            {remote_node, Map.get(route_info, remote_node, :infinity),
+             Map.get(queue_info, remote_node, :infinity)}
+          end)
+          |> Enum.filter(fn {_remote_node, remote_value, _queue_length} ->
+            Util.route_to_node?(route_by, local_value, remote_value)
           end)
 
-        {Util.get_nodes_to_steal(count, state, nodes_with_info), :no_state}
+        {Util.get_nodes_to_steal(count, state, nodes_with_info), lb_state}
     end
   end
 
   @impl LoadBalancer
-  def name() do
-    "Dynamic poll pull, route by: #{Util.route_by()}"
-  end
+  def name(), do: "Dynamic poll pull, route by: #{Util.route_by()}"
 end

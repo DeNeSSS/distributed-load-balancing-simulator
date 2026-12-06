@@ -184,6 +184,36 @@ def create_worker_utilization(df_utilization):
     )
     return fig
 
+def create_worker_request_distribution(df_utilization):
+    if df_utilization.empty:
+        return None
+
+    fig = go.Figure()
+    for column, label, color in (
+        ("Received", "Kapott", "#2563eb"),
+        ("Passed", "Továbbadott", "#f59e0b"),
+        ("Executed", "Végrehajtott", "#16a34a"),
+    ):
+        fig.add_trace(go.Bar(
+            x=df_utilization["Node"],
+            y=df_utilization[column],
+            name=label,
+            marker_color=color,
+            hovertemplate=f"<b>%{{x}}</b><br>{label}: %{{y}}<extra></extra>",
+        ))
+
+    fig.update_layout(
+        title="Workerenkénti kéréselosztás",
+        barmode="group",
+        xaxis_title="Worker",
+        yaxis_title="Kérések száma",
+        plot_bgcolor="white",
+        margin=dict(t=65, b=70),
+        height=380,
+        legend=dict(orientation="h", y=1.08, x=0),
+    )
+    return fig
+
 def create_overhead_summary(df_overhead):
     if df_overhead.empty:
         return None
@@ -209,29 +239,49 @@ def create_hops_and_response_time(df_hops):
     if df_hops.empty:
         return None
     df_hops = df_hops.sort_values("Time")
+    rolling_window = min(20, len(df_hops))
+    df_hops["RollingResponseTime_ms"] = df_hops["ResponseTime_ms"].rolling(
+        rolling_window, min_periods=1
+    ).mean()
+    df_hops["RollingHopCount"] = df_hops["HopCount"].rolling(
+        rolling_window, min_periods=1
+    ).mean()
     fig = make_subplots(specs=[[{"secondary_y": True}]])
     fig.add_trace(go.Scatter(
-        x=df_hops["Time"], y=df_hops["AvgResponseTime_ms"],
-        name="Átlagos válaszidő (ms)", line=dict(color="#636efa", width=3),
+        x=df_hops["Elapsed_s"], y=df_hops["ResponseTime_ms"],
+        name="Válaszidő / kérés", mode="markers",
+        marker=dict(color="#636efa", size=5, opacity=0.3),
     ), secondary_y=False)
     fig.add_trace(go.Scatter(
-        x=df_hops["Time"], y=df_hops["AvgHopCount"],
-        name="Átlagos hop count", line=dict(color="#00a878", width=3),
+        x=df_hops["Elapsed_s"], y=df_hops["RollingResponseTime_ms"],
+        name="Válaszidő · 20 kéréses gördülő átlag",
+        line=dict(color="#636efa", width=3),
+    ), secondary_y=False)
+    fig.add_trace(go.Scatter(
+        x=df_hops["Elapsed_s"], y=df_hops["HopCount"],
+        name="Hop count / kérés", mode="markers",
+        marker=dict(color="#00a878", size=5, opacity=0.3),
+    ), secondary_y=True)
+    fig.add_trace(go.Scatter(
+        x=df_hops["Elapsed_s"], y=df_hops["RollingHopCount"],
+        name="Hop count · 20 kéréses gördülő átlag",
+        line=dict(color="#00a878", width=3),
     ), secondary_y=True)
     failures = df_hops[df_hops["Result"] != "ok"]
     if not failures.empty:
         fig.add_trace(go.Scatter(
-            x=failures["Time"], y=failures["AvgResponseTime_ms"],
+            x=failures["Elapsed_s"], y=failures["ResponseTime_ms"],
             mode="markers", name="Sikertelen / timeout",
             marker=dict(color="red", symbol="x", size=12),
         ), secondary_y=False)
     fig.update_layout(
-        title="Átlagos hop count és válaszidő időben",
+        title="Hop count és válaszidő · az első received eseménytől",
         plot_bgcolor="white", hovermode="x unified", height=400,
         margin=dict(t=65, b=55),
+        xaxis_title="Eltelt idő az első received eseménytől (s)",
     )
-    fig.update_yaxes(title_text="Átlagos válaszidő (ms)", secondary_y=False)
-    fig.update_yaxes(title_text="Átlagos hop count", secondary_y=True, rangemode="tozero")
+    fig.update_yaxes(title_text="Válaszidő (ms)", secondary_y=False)
+    fig.update_yaxes(title_text="Hop count", secondary_y=True, rangemode="tozero")
     return enable_time_navigation(fig)
 
 def create_task_history(df_history):
@@ -338,6 +388,60 @@ def create_response_distribution(df_hops):
     )
     return fig
 
+def create_error_chart(df_hops):
+    elapsed = (
+        df_hops["Elapsed_s"].dropna().clip(lower=0).astype(float)
+        if {"Elapsed_s", "Result"} <= set(df_hops.columns)
+        else pd.Series(dtype=float)
+    )
+    failures = (
+        df_hops[df_hops["Result"] != "ok"]
+        .dropna(subset=["Elapsed_s"])
+        .sort_values("Elapsed_s")
+        if not df_hops.empty and {"Elapsed_s", "Result"} <= set(df_hops.columns)
+        else pd.DataFrame()
+    )
+
+    x_values = [0.0]
+    y_values = [0]
+    for elapsed_s in failures["Elapsed_s"] if not failures.empty else []:
+        x_values.append(max(0.0, float(elapsed_s)))
+        y_values.append(y_values[-1] + 1)
+
+    if failures.empty and not elapsed.empty:
+        x_values.append(float(elapsed.max()))
+        y_values.append(0)
+
+    fig = go.Figure(go.Scatter(
+        x=x_values,
+        y=y_values,
+        mode="lines+markers",
+        line=dict(color="#dc2626", width=3, shape="hv"),
+        marker=dict(color="#dc2626", size=8),
+        name="Hibák",
+        hovertemplate="Eltelt idő: %{x:.2f} s<br>Kumulatív hibaszám: %{y}<extra></extra>",
+    ))
+    fig.update_layout(
+        title=f"Hibák alakulása · {len(failures)} sikertelen kérés",
+        xaxis_title="Eltelt idő az első received eseménytől (s)",
+        yaxis_title="Kumulatív hibaszám",
+        yaxis=dict(rangemode="tozero", dtick=1),
+        plot_bgcolor="white",
+        hovermode="x unified",
+        height=380,
+        margin=dict(t=65, b=55),
+    )
+    if failures.empty:
+        fig.add_annotation(
+            text="Nincs sikertelen kérés",
+            x=0.5,
+            y=0.95,
+            xref="paper",
+            yref="paper",
+            showarrow=False,
+        )
+    return enable_time_navigation(fig)
+
 def create_event_activity(df_history):
     if df_history.empty:
         return None
@@ -355,7 +459,7 @@ def create_event_activity(df_history):
             hovertemplate="%{x}<br>" + event + ": %{y}<extra></extra>",
         ))
     fig.update_layout(
-        title="Node-aktivitás eseménytípusonként",
+        title="Worker-aktivitás eseménytípusonként",
         barmode="stack",
         xaxis_title="Node",
         yaxis_title="Események száma",

@@ -58,8 +58,16 @@ defmodule ServerNode do
   def connect(peer) when is_atom(peer) do
     case Cluster.connect(peer) do
       {:ok, _} = result ->
-        GenServer.cast(__MODULE__, {:connect, peer})
-        result
+        server_spec = get_server_spec()
+
+        try do
+          peer_server_spec = GenServer.call({__MODULE__, peer}, :get_server_spec)
+          GenServer.cast(__MODULE__, {:connect, peer, peer_server_spec})
+          GenServer.cast({__MODULE__, peer}, {:connect, node(), server_spec})
+          result
+        catch
+          :exit, reason -> {:error, {:peer_server_spec_unavailable, peer, reason}}
+        end
 
       error ->
         error
@@ -81,7 +89,7 @@ defmodule ServerNode do
   Use `submit(id, payload, target_node)` when the request ID and target node
   are already known.
 
-  The task module must implement `ServerNode.Task`. Pass `key: value` in metadata
+  The task module must implement `Request.Task`. Pass `key: value` in metadata
   to make routing stable for the same key, or `node: node()` to target a peer directly.
   """
   @spec submit(payload, metadata) :: result
@@ -93,11 +101,6 @@ defmodule ServerNode do
   def submit(payload, metadata) when is_map(metadata) do
     request_id = Map.get(metadata, :id, Map.get(metadata, :request_id, make_ref()))
     submit(request_id, payload, metadata)
-  end
-
-  # TODO: where do we use like this? maybe remove it
-  def submit(payload, target_node) when is_atom(target_node) do
-    submit(make_ref(), payload, %{node: target_node})
   end
 
   @spec submit(request_id, payload, metadata) :: result
@@ -157,8 +160,10 @@ defmodule ServerNode do
   Returns the request timing statistics collected by the server node.
 
   `avg_response_time` and `last_x_response_time` are measured in milliseconds.
-  The latter is averaged over the most recent `@last_x_response_count` completed
-  requests in `ServerNode.GenServer`.
+  Each node measures from its own `:received` event until it either finishes
+  the task or delegates it to another node. The latter is averaged over the
+  most recent `@last_x_response_count` locally handled requests in
+  `ServerNode.GenServer`.
   """
   @spec get_statistics_data() :: result
         when result: ServerNode.GenServer.statistics_data()

@@ -13,7 +13,9 @@ defmodule Generator do
           node_select_fun: node_select_fun(),
           node_select_state: term(),
           request_generator: request_generator_fun(),
-          requests: %{(request_id :: term()) => ServerNode.request()}
+          requests: %{(request_id :: term()) => ServerNode.request()},
+          dispatch_queue: :queue.queue(map()),
+          active_dispatch: map() | nil
         }
 
   ### -------------------------------------------
@@ -27,17 +29,20 @@ defmodule Generator do
         when options: keyword(),
              result: GenServer.on_start()
   def start_link(options \\ []) do
-    GenServer.start_link(__MODULE__, options, name: __MODULE__)
+    GenServer.start_link(__MODULE__, options, name: Keyword.get(options, :name, __MODULE__))
   end
 
   @doc """
   Generates `count` requests utilizing the currently configured nodes in state.
+
+  Dispatch runs in a separate process, allowing the generator to handle task
+  results while requests are being spread across the interval.
   """
   @spec generate_traffic(count) :: result
         when count: non_neg_integer(),
-             result: :ok
+             result: [request()] | {:error, {:dispatch_failed, term()}}
   def generate_traffic(count) do
-    GenServer.call(__MODULE__, {:generate_traffic, count})
+    GenServer.call(__MODULE__, {:generate_traffic, count}, :infinity)
   end
 
   @doc """
@@ -46,11 +51,11 @@ defmodule Generator do
   @spec generate_traffic_interval(count, interval_ms) :: result
         when count: non_neg_integer(),
              interval_ms: non_neg_integer(),
-             result: [request()]
+             result: [request()] | {:error, {:dispatch_failed, term()}}
   def generate_traffic_interval(0, _interval_ms), do: []
 
   def generate_traffic_interval(count, interval_ms) do
-    GenServer.call(__MODULE__, {:generate_traffic_interval, count, interval_ms})
+    GenServer.call(__MODULE__, {:generate_traffic_interval, count, interval_ms}, :infinity)
   end
 
   @doc """
@@ -62,7 +67,7 @@ defmodule Generator do
   @spec generate_traffic_tps(count, tps) :: result
         when count: non_neg_integer(),
              tps: pos_integer() | float(),
-             result: [request()]
+             result: [request()] | {:error, {:dispatch_failed, term()}}
   def generate_traffic_tps(0, _tps), do: []
 
   def generate_traffic_tps(count, tps) when is_number(tps) and tps > 0 do
@@ -196,7 +201,9 @@ defmodule Generator do
        node_select_fun: node_select_fun,
        node_select_state: node_select_state,
        request_generator: request_generator,
-       requests: %{}
+       requests: %{},
+       dispatch_queue: :queue.new(),
+       active_dispatch: nil
      }}
   end
 
@@ -232,14 +239,13 @@ defmodule Generator do
                | {:reply, request_generator_fun(), state()}
                | {:reply, term(), state()}
                | {:reply, :ok, state()}
-  def handle_call({:generate_traffic, count}, _from, state) do
-    {requests, next_state} = dispatch_requests(count, 0, state)
-    {:reply, requests, next_state}
+               | {:noreply, state()}
+  def handle_call({:generate_traffic, count}, from, state) do
+    enqueue_dispatch(count, 0, from, state)
   end
 
-  def handle_call({:generate_traffic_interval, count, interval_ms}, _from, state) do
-    {requests, next_state} = dispatch_requests(count, interval_ms, state)
-    {:reply, requests, next_state}
+  def handle_call({:generate_traffic_interval, count, interval_ms}, from, state) do
+    enqueue_dispatch(count, interval_ms, from, state)
   end
 
   def handle_call(:get_nodes, _from, state), do: {:reply, state.nodes, state}
@@ -311,6 +317,34 @@ defmodule Generator do
   end
 
   @impl true
+  def handle_info(
+        {:dispatch_complete, dispatch_ref, task_pid, requests, next_select_state},
+        %{active_dispatch: %{ref: dispatch_ref, pid: task_pid} = dispatch} = state
+      ) do
+    Process.demonitor(dispatch.monitor_ref, [:flush])
+    GenServer.reply(dispatch.from, requests)
+
+    next_state =
+      %{state | active_dispatch: nil, node_select_state: next_select_state}
+      |> start_next_dispatch()
+
+    {:noreply, next_state}
+  end
+
+  def handle_info(
+        {:DOWN, monitor_ref, :process, task_pid, reason},
+        %{active_dispatch: %{monitor_ref: monitor_ref, pid: task_pid} = dispatch} = state
+      ) do
+    Logger.error("Request dispatch task failed: #{inspect(reason)}")
+    GenServer.reply(dispatch.from, {:error, {:dispatch_failed, reason}})
+
+    next_state =
+      %{state | active_dispatch: nil}
+      |> start_next_dispatch()
+
+    {:noreply, next_state}
+  end
+
   def handle_info(message, state) do
     Logger.warning("Unexpected info message: #{inspect(message)}")
     {:noreply, state}
@@ -320,67 +354,149 @@ defmodule Generator do
   ### Private functions
   ### -------------------------------------------
 
-  @doc false
-  @spec dispatch_requests(count, interval_ms, current_state) :: result
-        when count: non_neg_integer(),
-             interval_ms: non_neg_integer(),
-             current_state: state(),
-             result: {[request()], state()}
-  defp dispatch_requests(count, _interval_ms, %{nodes: nodes} = state)
-       when nodes == [] or count == 0 do
-    {[], state}
+  defp enqueue_dispatch(_count, _interval_ms, _from, %{nodes: []} = state) do
+    {:reply, [], state}
   end
 
-  defp dispatch_requests(count, interval_ms, state) do
-    requests = state.request_generator.(count)
-    base_delay = if count > 0 and interval_ms > 0, do: div(interval_ms, count), else: 0
+  defp enqueue_dispatch(0, _interval_ms, _from, state) do
+    {:reply, [], state}
+  end
+
+  defp enqueue_dispatch(count, interval_ms, from, state) do
+    request_entries =
+      state.request_generator.(count)
+      |> Enum.to_list()
+      |> Enum.map(fn payload ->
+        %{id: "request-#{System.unique_integer([:positive, :monotonic])}", payload: payload}
+      end)
+
+    if request_entries == [] do
+      {:reply, [], state}
+    else
+      dispatch = %{
+        from: from,
+        entries: request_entries,
+        interval_ms: interval_ms
+      }
+
+      queued_state = %{
+        state
+        | dispatch_queue: :queue.in(dispatch, state.dispatch_queue)
+      }
+
+      {:noreply, start_next_dispatch(queued_state)}
+    end
+  end
+
+  defp start_next_dispatch(%{active_dispatch: active} = state) when not is_nil(active), do: state
+
+  defp start_next_dispatch(state) do
+    case :queue.out(state.dispatch_queue) do
+      {:empty, _queue} ->
+        state
+
+      {{:value, %{entries: _entries} = dispatch}, remaining_queue} when state.nodes == [] ->
+        GenServer.reply(dispatch.from, [])
+
+        %{state | dispatch_queue: remaining_queue}
+        |> start_next_dispatch()
+
+      {{:value, %{entries: []} = dispatch}, remaining_queue} ->
+        GenServer.reply(dispatch.from, [])
+
+        %{state | dispatch_queue: remaining_queue}
+        |> start_next_dispatch()
+
+      {{:value, dispatch}, remaining_queue} ->
+        parent = self()
+        dispatch_ref = make_ref()
+        interval_ms = dispatch.interval_ms
+        entries = dispatch.entries
+        nodes = state.nodes
+        select_fun = state.node_select_fun
+        select_state = state.node_select_state
+
+        request_records =
+          Map.new(entries, fn %{id: id, payload: payload} ->
+            {id,
+             %{
+               id: id,
+               payload: payload,
+               metadata: %{
+                 from: parent,
+                 hop_count: 1,
+                 start_time: DateTime.utc_now()
+               }
+             }}
+          end)
+
+        {task_pid, monitor_ref} =
+          spawn_monitor(fn ->
+            dispatch_requests(
+              parent,
+              dispatch_ref,
+              entries,
+              interval_ms,
+              nodes,
+              select_fun,
+              select_state
+            )
+          end)
+
+        %{
+          state
+          | dispatch_queue: remaining_queue,
+            requests: Map.merge(state.requests, request_records),
+            active_dispatch: %{
+              ref: dispatch_ref,
+              pid: task_pid,
+              monitor_ref: monitor_ref,
+              from: dispatch.from
+            }
+        }
+    end
+  end
+
+  defp dispatch_requests(
+         parent,
+         dispatch_ref,
+         request_entries,
+         interval_ms,
+         nodes,
+         node_select_fun,
+         node_select_state
+       ) do
+    base_delay =
+      if request_entries != [] and interval_ms > 0,
+        do: div(interval_ms, length(request_entries)),
+        else: 0
 
     next_select_state =
-      requests
-      |> Enum.with_index(1)
-      |> Enum.reduce(state.node_select_state, fn {payload, index}, acc_select_state ->
+      Enum.reduce(request_entries, node_select_state, fn %{id: request_id, payload: payload},
+                                                         acc_select_state ->
         if base_delay > 0 do
           Process.sleep(jitter_delay(base_delay))
         end
 
         {target_node, updated_select_state} =
-          select_target_node(state.node_select_fun, state.nodes, acc_select_state)
-
-        request_id = "request-#{index}"
+          select_target_node(node_select_fun, nodes, acc_select_state)
 
         ServerNode.submit(request_id, payload, %{
-          from: self(),
-          hop_count: 0,
+          from: parent,
+          hop_count: 1,
           start_time: DateTime.utc_now(),
           node: target_node
         })
 
         Logger.info("Dispatched request #{request_id} to node #{inspect(target_node)}")
-
         updated_select_state
       end)
 
-    new_requests =
-      requests
-      |> Enum.with_index(1)
-      |> Enum.map(fn {payload, index} ->
-        request_id = "request-#{index}"
-
-        {request_id,
-         %{
-           id: request_id,
-           payload: payload,
-           metadata: %{from: self(), hop_count: 0, start_time: DateTime.utc_now()}
-         }}
-      end)
-      |> Enum.into(%{})
-
-    {requests,
-     %{
-       state
-       | node_select_state: next_select_state,
-         requests: Map.merge(state.requests, new_requests)
-     }}
+    send(
+      parent,
+      {:dispatch_complete, dispatch_ref, self(), Enum.map(request_entries, & &1.payload),
+       next_select_state}
+    )
   end
 
   defp connect_nodes(nodes) do
@@ -393,7 +509,6 @@ defmodule Generator do
     end)
   end
 
-  @doc false
   @spec select_target_node(fun, nodes, select_state) :: result
         when fun: node_select_fun(),
              nodes: [node()],
@@ -406,7 +521,6 @@ defmodule Generator do
     end
   end
 
-  @doc false
   @spec jitter_delay(base_delay) :: result
         when base_delay: non_neg_integer(),
              result: non_neg_integer()

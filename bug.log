@@ -1,5 +1,0 @@
-Error while evaluating: /tmp/distlb-iex.rCKqFf.exs
-** (ArgumentError) argument error
-    (kernel 11.0.3) rpc.erl:553: :rpc.rpcify_exception/2
-    (elixir 1.20.4) lib/enum.ex:4636: Enum.map/2
-    /tmp/distlb-iex.rCKqFf.exs:2: (file)

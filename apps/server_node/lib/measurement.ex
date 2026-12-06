@@ -10,7 +10,13 @@ defmodule ServerNode.Measurement do
     timestamp = DateTime.utc_now()
     root_directory = System.get_env("DISTLB_MEASUREMENT_DIR", @measurement_dir)
     subdir = format_timestamp(timestamp)
-    directory = Path.join(root_directory, subdir)
+
+    directory =
+      case System.get_env("DISTLB_MEASUREMENT_RUN_DIR") do
+        nil -> Path.join(root_directory, subdir)
+        run_directory -> run_directory
+      end
+
     node_name = node_name(node())
     filename = "#{node_name}.json"
     path = Path.join(directory, filename)

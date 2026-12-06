@@ -1,7 +1,7 @@
-defmodule ServerNode.Task.Echo do
+defmodule Request.Task.Echo do
   @moduledoc "Small default task used for health checks and examples."
 
-  @behaviour ServerNode.Task
+  @behaviour Request.Task
 
   @doc "Returns the payload unchanged."
   @spec execute(term()) :: term()
