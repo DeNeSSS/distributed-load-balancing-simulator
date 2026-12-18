@@ -1,4 +1,4 @@
-# Distlb
+# Distributed load balancing simulator (Distlb)
 
 Elixir umbrella projekt egy elosztott feladat-végrehajtó klaszterhez. A
 projektben minden fő felelősség külön OTP alkalmazásban található, az umbrella
